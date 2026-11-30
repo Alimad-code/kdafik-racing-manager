@@ -3,23 +3,16 @@ node_modules/
 dist/
 build/
 generated/
-coverage/
-htmlcov/
-playwright-report/
-test-results/
 .vite/
 .cache/
 
-# Python environments, bytecode and test/tool caches
+# Python environments, bytecode and tool caches
 .venv/
 venv/
 __pycache__/
 *.py[cod]
-.pytest_cache/
-.pytest-basetemp-*/
 .ruff_cache/
 .mypy_cache/
-.coverage
 *.egg-info/
 
 # Local configuration. Versioned examples remain visible.

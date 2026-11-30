@@ -1,68 +1,68 @@
 import type { CSSProperties } from "react";
-import { TeamIcon } from "@/shared/ui/TeamIcon";
-import { cn } from "@/shared/lib/utils";
-import { formatBroadcastLapTime, resolveBroadcastPilotName } from "../model/liveBroadcast";
+import { getDriver } from "@/features/season/lib/seasonViewData";
+import { TeamIcon } from "@/shared/ui";
+import { getReadableTeamAccent } from "@/shared/lib/teamAccent";
+import { formatBroadcastLapTime } from "../model/liveBroadcast";
+import { resolveLiveDriverName } from "../model/liveDriverName";
 import type { BroadcastEvent } from "../model/useLiveRace";
 
-export function LiveBroadcastOverlay({ event }: { event: BroadcastEvent | null }) {
-  if (!event) return null;
-  const isFastest = event.type === "FASTEST_LAP";
-  const isFinalLap = event.type === "FINAL_LAP_STARTED";
-  const pilotName = resolveBroadcastPilotName(event);
+const resultTitles = {
+  LEADER_CHANGED: "Новый лидер",
+  FINAL_LAP_STARTED: "Начинает последний круг",
+  RACE_WINNER: "Победитель гонки"
+};
+
+export function LiveBroadcastOverlay({ event }: { event: BroadcastEvent }) {
+  const driver = getDriver(event.driverId);
+  const name = resolveLiveDriverName(event.driverId, event.pilotName || event.pilotCode);
+  const accent = getReadableTeamAccent(event.teamColor || "#64748b");
+  const style = { "--team-accent": accent } as CSSProperties;
+
+  if (event.type === "FASTEST_LAP") {
+    return (
+      <div
+        className="broadcast-ribbon broadcast-fastest font-mono"
+        data-testid="live-broadcast-overlay"
+        data-broadcast-type={event.type}
+        style={style}
+      >
+        <div className="ribbon-fastest-tag">
+          <span className="ribbon-fastest-chevrons" aria-hidden="true" />
+          <strong>Быстрейший круг</strong>
+        </div>
+        <div className="ribbon-fastest-identity">
+          <div className="ribbon-fastest-driver">
+            {driver.code !== "---" ? (
+              <>
+                <span>{driver.firstName}</span>
+                <strong>{driver.lastName}</strong>
+              </>
+            ) : (
+              <strong>{name}</strong>
+            )}
+          </div>
+          <TeamIcon teamId={event.teamId} color={accent} className="ribbon-team" />
+        </div>
+        <strong className="ribbon-lap-time">
+          {event.lapTimeMs === null ? "—" : formatBroadcastLapTime(event.lapTimeMs)}
+        </strong>
+      </div>
+    );
+  }
   return (
     <div
-      aria-live="polite"
-      className="pointer-events-none absolute left-1/2 top-14 z-50 w-max max-w-[calc(100%-2rem)] -translate-x-1/2"
-      role="status"
+      className="broadcast-ribbon broadcast-result font-mono uppercase"
+      data-testid="live-broadcast-overlay"
+      data-broadcast-type={event.type}
+      style={style}
     >
-      <div
-        data-broadcast-type={event.type}
-        data-testid="live-broadcast-overlay"
-        className={cn(
-          "flex max-w-full flex-wrap items-center border bg-secondary/95 font-mono uppercase shadow-2xl backdrop-blur",
-          isFastest || isFinalLap ? "border-violet-400" : "border-[color:var(--broadcast-accent)]"
-        )}
-        style={
-          !isFastest && !isFinalLap
-            ? ({ "--broadcast-accent": event.teamColor } as CSSProperties)
-            : undefined
-        }
-      >
-        <span
-          className={cn(
-            "shrink-0 px-3 py-2 text-[11px] font-black",
-            isFastest || isFinalLap
-              ? "bg-violet-600 text-white"
-              : "text-[color:var(--broadcast-accent)]"
-          )}
-        >
-          {isFastest ? "БЫСТРЕЙШИЙ КРУГ" : isFinalLap ? "ПОСЛЕДНИЙ КРУГ" : "НОВЫЙ ЛИДЕР"}
+      <strong className="ribbon-driver">{name}</strong>
+      <strong className="ribbon-result-title">{resultTitles[event.type]}</strong>
+      {driver.code !== "---" && (
+        <span className="ribbon-car-number" aria-label={`Номер ${driver.number}`}>
+          {driver.number}
         </span>
-        <TeamIcon
-          aria-hidden="true"
-          className="ml-3 size-5 shrink-0"
-          color={event.teamColor}
-          teamId={event.teamId}
-        />
-        <span
-          className={cn(
-            "min-w-0 break-words px-3 py-1 text-base font-black leading-tight sm:text-xl",
-            isFastest || isFinalLap ? "text-violet-300" : "text-foreground"
-          )}
-        >
-          {pilotName}
-        </span>
-        {isFinalLap ? (
-          <span className="hidden px-3 text-xs font-bold normal-case text-foreground sm:inline">
-            Лидер начал финальный круг
-          </span>
-        ) : null}
-        {isFastest && event.lapTimeMs !== null ? (
-          <span className="ml-auto shrink-0 px-3 text-xl font-black text-foreground">
-            {formatBroadcastLapTime(event.lapTimeMs)}
-          </span>
-        ) : null}
-      </div>
+      )}
     </div>
   );
 }

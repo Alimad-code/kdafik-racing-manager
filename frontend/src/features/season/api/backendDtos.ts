@@ -154,6 +154,16 @@ export type TrackReadDto = {
     variability: number;
   };
   svgPath: string;
+  geometryLayers?: {
+    racingLine?: string | null;
+    pitLane?: string | null;
+    curbs: string[];
+    roadWidth?: number | null;
+    viewBox?: string | null;
+    pitLaneOutline?: string | null;
+    pitLaneWidth?: number | null;
+    startFinish?: [number, number, number] | null;
+  } | null;
 };
 
 export type CalendarStageReadDto = {

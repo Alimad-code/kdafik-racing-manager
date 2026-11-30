@@ -1,6 +1,6 @@
 import { useEffect } from "react";
 import type { ReactElement } from "react";
-import { Navigate, useLocation } from "react-router-dom";
+import { matchPath, Navigate, useLocation } from "react-router-dom";
 import { useAuthStore } from "@/features/auth/model/useAuthStore";
 import { AUTH_EXPIRED_EVENT } from "@/features/auth/model/authSession";
 import { useSeasonStore } from "@/features/season/model/useSeasonStore";
@@ -69,6 +69,7 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
   const markAnonymous = useAuthStore((state) => state.markAnonymous);
   const refresh = useAuthStore((state) => state.refresh);
   const isBootstrapped = useSeasonStore((state) => state.isBootstrapped);
+  const seasonStatus = useSeasonStore((state) => state.seasonStatus);
   const isSeasonLoading = useSeasonStore((state) => state.isLoading);
   const bootstrap = useSeasonStore((state) => state.bootstrap);
   const resetSessionState = useSeasonStore((state) => state.resetSessionState);
@@ -84,7 +85,7 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
   }, [markAnonymous, resetSessionState]);
 
   useEffect(() => {
-    if (authStatus === "idle") {
+    if (authStatus === "idle" && useAuthStore.getState().status === "idle") {
       void refresh();
     }
   }, [authStatus, refresh]);
@@ -101,6 +102,15 @@ export function ProtectedRoute({ children }: ProtectedRouteProps) {
 
   if (authStatus !== "authenticated" || !isBootstrapped) {
     return <ConnectionPanel />;
+  }
+
+  const isSetupRoute = Boolean(matchPath(ROUTES.seasonSetup, location.pathname));
+  if (seasonStatus === "setup" && !isSetupRoute && !matchPath(ROUTES.profile, location.pathname)) {
+    return <Navigate to={ROUTES.seasonSetup} replace />;
+  }
+
+  if (isSetupRoute && seasonStatus !== "setup") {
+    return <Navigate to={ROUTES.seasonOverview} replace />;
   }
 
   return children;

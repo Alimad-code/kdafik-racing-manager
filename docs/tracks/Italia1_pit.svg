@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg id="_Питлейн" data-name="Питлейн" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3000 1571.1">
+  <defs>
+    <style>
+      .cls-1 {
+        fill: none;
+        stroke: #00dd17;
+        stroke-miterlimit: 10;
+        stroke-width: 13px;
+      }
+    </style>
+  </defs>
+  <polyline class="cls-1" points="2544.09 1458.93 2464.43 1434.42 1561.62 1435.44 1407.4 1464.04"/>
+</svg>

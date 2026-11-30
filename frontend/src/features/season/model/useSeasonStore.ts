@@ -1,5 +1,5 @@
 import { create } from "zustand";
-import type { BudgetState, Car, PracticeSegment, StageSessionProgress } from "@/entities";
+import type { BudgetState, Car, PracticeSegment, Season, StageSessionProgress } from "@/entities";
 import { ApiError } from "@/features/season/api/apiClient";
 import { seasonRepository } from "@/features/season/api/seasonDataSource";
 
@@ -13,8 +13,12 @@ const emptyBudget: BudgetState = {
   transactions: []
 };
 
+export type RosterStep = "team" | "drivers" | "review";
+
 type SeasonStoreState = {
   activeSeasonId: string | null;
+  seasonStatus: Season["status"] | null;
+  rosterStep: RosterStep;
   selectedTeamId: string | null;
   selectedDriverIds: string[];
   currentStageId: string;
@@ -30,6 +34,7 @@ type SeasonStoreState = {
   bootstrap: () => Promise<void>;
   refreshSeason: () => Promise<void>;
   startNewSeason: () => Promise<void>;
+  setRosterStep: (step: RosterStep) => void;
   selectTeam: (teamId: string) => void;
   setDrivers: (driverIds: string[]) => void;
   confirmRoster: () => Promise<void>;
@@ -57,6 +62,8 @@ type SeasonStoreState = {
 
 const initialSeasonState = {
   activeSeasonId: null,
+  seasonStatus: null,
+  rosterStep: "team" as RosterStep,
   selectedTeamId: null,
   selectedDriverIds: [],
   currentStageId: "",
@@ -75,6 +82,7 @@ function snapshotFromRepository() {
 
   return {
     activeSeasonId: activeSeason?.id || null,
+    seasonStatus: activeSeason?.status ?? null,
     selectedTeamId: activeSeason?.selectedTeamId || null,
     selectedDriverIds: activeSeason?.selectedDriverIds ?? [],
     currentStageId: activeSeason?.currentStageId ?? seasonRepository.getStages()[0]?.id ?? "",
@@ -153,7 +161,9 @@ export const useSeasonStore = create<SeasonStoreState>((set, get) => ({
   startNewSeason: async () =>
     runBackendAction(set, get, async () => {
       await seasonRepository.startNewSeason();
+      set({ rosterStep: "team" });
     }),
+  setRosterStep: (rosterStep) => set({ rosterStep, errorCode: null, errorMessage: null }),
   selectTeam: (teamId) => set({ selectedTeamId: teamId }),
   setDrivers: (driverIds) => set({ selectedDriverIds: driverIds.slice(0, 2) }),
   confirmRoster: async () => {

@@ -2,6 +2,21 @@ import { z } from "zod";
 
 export const trackProfileSchema = z.enum(["speed", "balanced", "technical"]);
 
+const trackGeometryLayersSchema = z
+  .object({
+    racingLine: z.string().nullish(),
+    pitLane: z.string().nullish(),
+    curbs: z.array(z.string()),
+    roadWidth: z.number().positive().nullish(),
+    viewBox: z.string().nullish(),
+    pitLaneOutline: z.string().nullish(),
+    pitLaneWidth: z.number().positive().nullish(),
+    startFinish: z.tuple([z.number(), z.number(), z.number()]).nullish()
+  })
+  .strict();
+
+export type TrackGeometryLayers = z.infer<typeof trackGeometryLayersSchema>;
+
 export const trackSchema = z
   .object({
     id: z.string(),
@@ -18,7 +33,8 @@ export const trackSchema = z
         variability: z.number().min(0).max(1)
       })
       .strict(),
-    svgPath: z.string()
+    svgPath: z.string(),
+    geometryLayers: trackGeometryLayersSchema.nullish()
   })
   .strict();
 

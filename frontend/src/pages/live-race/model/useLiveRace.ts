@@ -19,13 +19,17 @@ import {
 export interface RaceStatus {
   currentLap: number;
   totalLaps: number;
+  progress: number;
   precipitation: string;
   isFinished: boolean;
   trackTemp: number;
   rainIntensity: number;
   trackWetness: number;
   gameTimeRate: number;
+  trackFlag: TrackFlag;
 }
+
+export type TrackFlag = "CLEAR" | "YELLOW" | "GREEN";
 
 export interface CarPosition {
   driver_id: string;
@@ -35,6 +39,8 @@ export interface CarPosition {
   team_color: string;
   lap_percentage: number;
   distance_meters?: number;
+  pit_lane_entry_meters?: number;
+  pit_lane_exit_meters?: number;
   position?: number;
   grid_position?: number;
   grid_row?: number;
@@ -59,6 +65,7 @@ export interface LeaderboardEntry {
   lap: number;
   tireCompound?: string;
   tireCondition?: number;
+  tireAge?: number;
   gridPosition?: number;
   gridRow?: number;
   gridLane?: number;
@@ -97,7 +104,7 @@ export interface TimingCue {
 
 export interface BroadcastEvent {
   id: string;
-  type: "FASTEST_LAP" | "LEADER_CHANGED" | "FINAL_LAP_STARTED";
+  type: "FASTEST_LAP" | "LEADER_CHANGED" | "FINAL_LAP_STARTED" | "RACE_WINNER";
   carId: string;
   driverId: string;
   pilotName: string;
@@ -136,6 +143,8 @@ type NormalizedLiveCar = {
   lap: number;
   lapProgress: number;
   distanceMeters?: number;
+  pitLaneEntryMeters?: number;
+  pitLaneExitMeters?: number;
   gap: string;
   gridPosition?: number;
   gridRow?: number;
@@ -161,9 +170,12 @@ type NormalizedLiveCar = {
   personalBestLapNumber?: number | null;
   maxSpeedKph: number;
   isFastestLap: boolean;
+  dryTireRuleSatisfied: boolean;
+  finishTime?: number;
   tires?: {
     compound: string;
     condition: number;
+    ageLaps: number;
   };
 };
 
@@ -171,6 +183,7 @@ type NormalizedLivePayload = {
   type: string;
   totalLaps?: number;
   gameTimeRate?: number;
+  trackFlag?: TrackFlag;
   cars: NormalizedLiveCar[];
   notification?: {
     carId: string;
@@ -205,11 +218,17 @@ function readNumber(value: unknown, fallback = 0) {
   return typeof value === "number" && Number.isFinite(value) ? value : fallback;
 }
 
+function optionalNumber(value: unknown) {
+  return typeof value === "number" && Number.isFinite(value) ? value : undefined;
+}
+
 function normalizeLiveCar(rawCar: RawLiveCar): NormalizedLiveCar {
   const tires = rawCar.tires;
 
   return {
     id: readString(rawCar.id),
+    pitLaneEntryMeters: optionalNumber(rawCar.pitLaneEntryMeters),
+    pitLaneExitMeters: optionalNumber(rawCar.pitLaneExitMeters),
     driverId: readString(rawCar.driverId ?? rawCar.driver_id),
     pilotName: readString(rawCar.pilotName ?? rawCar.pilot_name ?? rawCar.driverCode, "DRV"),
     teamId: readString(rawCar.teamId ?? rawCar.team_id),
@@ -303,10 +322,13 @@ function normalizeLiveCar(rawCar: RawLiveCar): NormalizedLiveCar {
         : null,
     maxSpeedKph: readNumber(rawCar.maxSpeedKph ?? rawCar.max_speed_kph, 0),
     isFastestLap: Boolean(rawCar.isFastestLap ?? rawCar.is_fastest_lap),
+    dryTireRuleSatisfied: rawCar.dryTireRuleSatisfied !== false,
+    finishTime: typeof rawCar.finishTime === "number" ? rawCar.finishTime : undefined,
     tires: tires
       ? {
           compound: readString(tires.compound, "Medium"),
-          condition: readNumber(tires.condition, 100)
+          condition: readNumber(tires.condition, 100),
+          ageLaps: readNumber(tires.ageLaps)
         }
       : undefined
   };
@@ -333,6 +355,12 @@ export function normalizeLivePayload(rawData: unknown): NormalizedLivePayload | 
 
   return {
     type: readString(payload.type).toUpperCase(),
+    trackFlag:
+      payload.trackFlag === "YELLOW" ||
+      payload.trackFlag === "GREEN" ||
+      payload.trackFlag === "CLEAR"
+        ? payload.trackFlag
+        : undefined,
     totalLaps:
       typeof (payload.totalLaps ?? payload.total_laps) === "number"
         ? readNumber(payload.totalLaps ?? payload.total_laps)
@@ -482,12 +510,14 @@ export function useLiveRace(
   const [raceStatus, setRaceStatus] = useState<RaceStatus>({
     currentLap: 1,
     totalLaps: 1,
+    progress: 0,
     precipitation: "none",
     isFinished: false,
     trackTemp: 30,
     rainIntensity: 0,
     trackWetness: 0,
-    gameTimeRate: 0
+    gameTimeRate: 0,
+    trackFlag: "CLEAR"
   });
   const [leaderboard, setLeaderboard] = useState<LeaderboardEntry[]>([]);
   const [carPositions, setCarPositions] = useState<CarPosition[]>([]);
@@ -572,17 +602,46 @@ export function useLiveRace(
 
           const { type, cars, weather, totalLaps } = parsed;
           const finished = isFinishedPayload(type, cars);
-          if (finished) {
-            clearTransientNotifications();
-          } else {
-            setBroadcastQueue((previous) =>
-              enqueueBroadcastEvents(
-                previous,
-                parsed.broadcastEvents,
-                Date.now(),
-                broadcastSeenIdsRef.current
-              )
-            );
+          const receivedAt = Date.now();
+          if (finished) setRadioMessage(null);
+          const winnerEventId = `winner:${stageId}`;
+          if (!broadcastSeenIdsRef.current.has(winnerEventId)) {
+            const winner = cars
+              .filter((car) => car.status === "FINISHED" && car.dryTireRuleSatisfied)
+              .sort((a, b) => (a.finishTime ?? Infinity) - (b.finishTime ?? Infinity))[0];
+            if (winner) {
+              broadcastSeenIdsRef.current.add(winnerEventId);
+              setBroadcastQueue({
+                active: {
+                  startedAtMs: receivedAt,
+                  event: {
+                    id: winnerEventId,
+                    type: "RACE_WINNER",
+                    carId: winner.id,
+                    driverId: winner.driverId,
+                    pilotName: winner.pilotName,
+                    pilotCode: "",
+                    teamId: winner.teamId,
+                    teamColor: winner.teamColor,
+                    lapTimeMs: null,
+                    lapNumber: null,
+                    occurredAtRaceTime: winner.finishTime ?? 0
+                  }
+                },
+                pending: []
+              });
+            }
+          }
+          if (!finished && !broadcastSeenIdsRef.current.has(winnerEventId)) {
+            const incoming = parsed.broadcastEvents.filter((event) => {
+              if (broadcastSeenIdsRef.current.has(event.id)) return false;
+              broadcastSeenIdsRef.current.add(event.id);
+              return true;
+            });
+            if (incoming.length)
+              setBroadcastQueue((previous) =>
+                enqueueBroadcastEvents(previous, incoming, receivedAt)
+              );
           }
 
           if (cars.length > 0) {
@@ -598,6 +657,7 @@ export function useLiveRace(
               lap: car.lap,
               tireCompound: car.tires?.compound,
               tireCondition: car.tires?.condition,
+              tireAge: car.tires?.ageLaps,
               gridPosition: car.gridPosition,
               gridRow: car.gridRow,
               gridLane: car.gridLane,
@@ -636,6 +696,8 @@ export function useLiveRace(
               team_color: car.teamColor,
               lap_percentage: car.lapProgress,
               distance_meters: car.distanceMeters,
+              pit_lane_entry_meters: car.pitLaneEntryMeters,
+              pit_lane_exit_meters: car.pitLaneExitMeters,
               position: car.position,
               grid_position: car.gridPosition,
               grid_row: car.gridRow,
@@ -673,17 +735,25 @@ export function useLiveRace(
             }
 
             // Map status
-            const firstCarLap = cars[0]?.lap || 1;
-            setRaceStatus((prev) => ({
-              ...prev,
-              currentLap: firstCarLap,
-              totalLaps: totalLaps ?? prev.totalLaps,
-              precipitation: weather?.precipitation ?? prev.precipitation,
-              trackTemp: weather?.trackTemp ?? prev.trackTemp,
-              rainIntensity: weather?.rainIntensity ?? prev.rainIntensity,
-              trackWetness: weather?.trackWetness ?? prev.trackWetness,
-              gameTimeRate: parsed.gameTimeRate ?? prev.gameTimeRate
-            }));
+            const leader = cars[0];
+            setRaceStatus((prev) => {
+              const laps = totalLaps ?? prev.totalLaps;
+              return {
+                ...prev,
+                currentLap: Math.min(laps, leader.lap),
+                totalLaps: laps,
+                progress:
+                  finished || leader.status === "FINISHED"
+                    ? 1
+                    : Math.max(0, Math.min(1, (leader.lap - 1 + leader.lapProgress) / laps)),
+                precipitation: weather?.precipitation ?? prev.precipitation,
+                trackTemp: weather?.trackTemp ?? prev.trackTemp,
+                rainIntensity: weather?.rainIntensity ?? prev.rainIntensity,
+                trackWetness: weather?.trackWetness ?? prev.trackWetness,
+                gameTimeRate: parsed.gameTimeRate ?? prev.gameTimeRate,
+                trackFlag: parsed.trackFlag ?? prev.trackFlag
+              };
+            });
           }
 
           if (finished) {

@@ -3,10 +3,7 @@ node_modules
 dist
 .env
 .env.*
-playwright-report
-test-results
 .vite
-.skills
 docs
 prompts
 *.log

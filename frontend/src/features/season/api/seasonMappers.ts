@@ -75,7 +75,8 @@ export function mapTrack(dto: TrackReadDto): Track {
     laps: dto.laps,
     lengthKm: dto.lengthKm,
     climate: dto.climate,
-    svgPath: dto.svgPath
+    svgPath: dto.svgPath,
+    geometryLayers: dto.geometryLayers ?? null
   };
 }
 

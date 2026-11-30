@@ -58,6 +58,17 @@ class ClimateProfileRead(CatalogSchema):
     variability: float = Field(ge=0, le=1)
 
 
+class TrackGeometryRead(CatalogSchema):
+    racing_line: str | None = None
+    pit_lane: str | None = None
+    curbs: list[str] = Field(default_factory=list)
+    road_width: float | None = Field(default=None, gt=0)
+    view_box: str | None = None
+    pit_lane_outline: str | None = None
+    pit_lane_width: float | None = Field(default=None, gt=0)
+    start_finish: tuple[float, float, float] | None = None
+
+
 class TrackRead(CatalogSchema):
     id: str
     name: str
@@ -66,6 +77,7 @@ class TrackRead(CatalogSchema):
     laps: int
     length_km: float
     svg_path: str
+    geometry_layers: TrackGeometryRead | None = None
     climate: ClimateProfileRead
 
 

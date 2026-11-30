@@ -25,10 +25,8 @@ llm = [
     "llama-cpp-python>=0.2.76,<0.3.0",
 ]
 dev = [
-    "httpx>=0.27,<1.0",
     "numpy>=2.0,<3.0",
     "opencv-contrib-python>=4.10,<5.0",
-    "pytest>=8.0,<9.0",
     "ruff>=0.5,<1.0",
 ]
 
@@ -36,21 +34,19 @@ dev = [
 where = ["."]
 include = ["app*"]
 
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-addopts = "-q -p no:cacheprovider"
+[tool.setuptools.package-data]
+"app.seed" = ["data/monza/*.svg"]
 
 [tool.ruff]
 target-version = "py312"
 line-length = 100
-src = ["app", "tests", "tools"]
+src = ["app", "tools"]
 exclude = [
     ".ruff_cache",
     ".venv",
     "build",
     "dist",
     "*.egg-info",
-    "pytest-cache-files-*",
     "venv",
 ]
 

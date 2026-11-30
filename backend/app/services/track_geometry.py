@@ -4,13 +4,13 @@ import math
 import re
 from collections.abc import Iterable
 from dataclasses import dataclass
+from functools import lru_cache
 from typing import Literal
 
 from app.domain.enums import TrackSegmentType
 
-PathCommand = Literal["M", "L", "C", "Z"]
-
-SVG_TOKEN_RE = re.compile(r"[MLCZmlcz]|[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?")
+Point = tuple[float, float]
+SVG_TOKEN_RE = re.compile(r"[-+]?(?:\d+(?:\.\d*)?|\.\d+)(?:[eE][-+]?\d+)?|[A-Za-z]")
 
 TARGET_AVERAGE_TRACK_LENGTH_METERS = 2200.0
 SVG_LENGTH_VARIANCE_EXPONENT = 0.25
@@ -51,6 +51,17 @@ class TrackGeometryMetrics:
     track_length_meters: float
     predicted_lap_seconds: float
     laps: int
+
+
+@dataclass(frozen=True)
+class PitLaneGeometry:
+    entry_progress: float
+    exit_progress: float
+    length_meters: float
+
+    @property
+    def span_progress(self) -> float:
+        return (self.exit_progress - self.entry_progress) % 1.0
 
 
 class TrackGeometryError(RuntimeError):
@@ -109,7 +120,7 @@ def build_track_geometry_profile(
     track_length_meters: float,
     sample_count: int = 240,
 ) -> TrackGeometryProfile:
-    points = _sample_svg_path(svg_path)
+    points = svg_path_points(svg_path)
     resampled = _resample_evenly(points, sample_count)
     severities = _corner_severities(resampled)
     smoothed = _smooth_circular(severities, radius=5)
@@ -129,10 +140,7 @@ def build_track_geometry_profile(
 
 def raw_svg_path_length(svg_path: str) -> float:
     """Return the sampled geometric length of a closed SVG circuit path."""
-    points = _sample_svg_path(svg_path)
-    return sum(
-        _distance(previous, current) for previous, current in zip(points, points[1:], strict=False)
-    )
+    return path_length(svg_path_points(svg_path))
 
 
 def normalized_track_length_meters(
@@ -258,19 +266,19 @@ def sample_track_points(svg_path: str, *, sample_count: int = 32) -> list[tuple[
     """Return equally spaced points along a supported circuit SVG path."""
     if sample_count < 2:
         raise TrackGeometryError("Track geometry requires at least two samples.")
-    return _resample_evenly(_sample_svg_path(svg_path), sample_count)
+    return _resample_evenly(svg_path_points(svg_path), sample_count)
 
 
-def _sample_svg_path(svg_path: str) -> list[tuple[float, float]]:
-    tokens = SVG_TOKEN_RE.findall(svg_path.replace(",", " "))
-    if not tokens:
-        raise TrackGeometryError("SVG path is empty.")
+def svg_path_points(svg_path: str) -> list[Point]:
+    tokens = SVG_TOKEN_RE.findall(svg_path)
+    if not tokens or SVG_TOKEN_RE.sub("", svg_path).replace(",", "").strip():
+        raise TrackGeometryError("Invalid or empty SVG path.")
 
-    points: list[tuple[float, float]] = []
+    points: list[Point] = []
     index = 0
-    command: PathCommand | None = None
+    command = ""
     current = (0.0, 0.0)
-    subpath_start: tuple[float, float] | None = None
+    relative = False
 
     def read_number() -> float:
         nonlocal index
@@ -280,42 +288,97 @@ def _sample_svg_path(svg_path: str) -> list[tuple[float, float]]:
         index += 1
         return value
 
+    def read_point() -> Point:
+        x, y = read_number(), read_number()
+        return (current[0] + x, current[1] + y) if relative else (x, y)
+
     while index < len(tokens):
         token = tokens[index]
         if token.isalpha():
             index += 1
-            if token != token.upper():
-                raise TrackGeometryError("Only absolute SVG path commands are supported.")
-            if token not in {"M", "L", "C", "Z"}:
+            command = token.upper()
+            relative = token.islower()
+            if command not in {"M", "L", "H", "V", "C", "Z"}:
                 raise TrackGeometryError(f"Unsupported SVG path command: {token}")
-            command = token  # type: ignore[assignment]
 
-        if command is None:
+        if not command or (not points and command != "M"):
             raise TrackGeometryError("SVG path must start with a command.")
 
         if command == "M":
-            current = (read_number(), read_number())
-            subpath_start = current
+            if points:
+                raise TrackGeometryError("Track layers must contain connected paths.")
+            current = read_point()
             points.append(current)
             command = "L"
         elif command == "L":
-            current = (read_number(), read_number())
+            current = read_point()
+            points.append(current)
+        elif command == "H":
+            x = read_number()
+            current = (current[0] + x if relative else x, current[1])
+            points.append(current)
+        elif command == "V":
+            y = read_number()
+            current = (current[0], current[1] + y if relative else y)
             points.append(current)
         elif command == "C":
-            control_1 = (read_number(), read_number())
-            control_2 = (read_number(), read_number())
-            end = (read_number(), read_number())
+            control_1, control_2, end = read_point(), read_point(), read_point()
             points.extend(_sample_cubic(current, control_1, control_2, end))
             current = end
         elif command == "Z":
-            if subpath_start is not None and _distance(current, subpath_start) > 0:
-                points.append(subpath_start)
-                current = subpath_start
-            command = None
+            if current != points[0]:
+                points.append(points[0])
+                current = points[0]
+            command = ""
 
     if len(points) < 2:
         raise TrackGeometryError("SVG path produced fewer than two points.")
     return points
+
+
+def path_length(points: list[Point]) -> float:
+    return sum(_distance(start, end) for start, end in zip(points, points[1:], strict=False))
+
+
+def project_onto_path(points: list[Point], point: Point) -> tuple[float, Point, int]:
+    """Find the closest point and its distance from the start of the path."""
+    best_distance = math.inf
+    best = (0.0, points[0], 0)
+    traveled = 0.0
+    for index, (start, end) in enumerate(zip(points, points[1:], strict=False)):
+        dx, dy = end[0] - start[0], end[1] - start[1]
+        length = math.hypot(dx, dy)
+        if length == 0:
+            continue
+        fraction = ((point[0] - start[0]) * dx + (point[1] - start[1]) * dy) / length**2
+        fraction = min(1.0, max(0.0, fraction))
+        projected = (start[0] + dx * fraction, start[1] + dy * fraction)
+        distance = _distance(projected, point)
+        if distance < best_distance:
+            best_distance = distance
+            best = (traveled + length * fraction, projected, index)
+        traveled += length
+    return best
+
+
+@lru_cache(maxsize=32)
+def build_pit_lane_geometry(
+    racing_path: str, pit_path: str, track_length_meters: float
+) -> PitLaneGeometry:
+    line = svg_path_points(racing_path)
+    pit = svg_path_points(pit_path)
+    line_length = path_length(line)
+    pit_length = path_length(pit)
+    if min(line_length, pit_length, track_length_meters) <= 0:
+        raise TrackGeometryError("Pit lane and racing line must have positive length.")
+    entry, _, _ = project_onto_path(line, pit[0])
+    exit_, _, _ = project_onto_path(line, pit[-1])
+    geometry = PitLaneGeometry(
+        entry / line_length, exit_ / line_length, pit_length * track_length_meters / line_length
+    )
+    if geometry.span_progress < 1e-6:
+        raise TrackGeometryError("Pit entry and exit must be distinct.")
+    return geometry
 
 
 def _sample_cubic(

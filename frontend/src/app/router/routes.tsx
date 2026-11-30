@@ -1,5 +1,6 @@
 import { createBrowserRouter, Navigate } from "react-router-dom";
 import { AppShell } from "@/app/layout/AppShell";
+import { GuestRoute } from "@/app/router/GuestRoute";
 import { ProtectedRoute } from "@/app/router/ProtectedRoute";
 import { ROUTES } from "@/shared/constants/routes";
 import { ChampionshipSummaryPage } from "@/pages/championship-summary/ChampionshipSummaryPage";
@@ -24,7 +25,11 @@ import { LegalDocumentPage } from "@/pages/legal/LegalDocumentPage";
 export const router = createBrowserRouter([
   {
     path: ROUTES.login,
-    element: <LoginPage />
+    element: (
+      <GuestRoute>
+        <LoginPage />
+      </GuestRoute>
+    )
   },
   { path: ROUTES.verifyEmail, element: <VerifyEmailPage /> },
   { path: `${ROUTES.verifyEmail}/:confirmationId`, element: <VerifyEmailPage /> },

@@ -1,5 +1,5 @@
 import { useEffect, useState } from "react";
-import { Link } from "react-router-dom";
+import { useNavigate } from "react-router-dom";
 import { getPublicLegalDocument } from "@/features/auth/api/authApi";
 import type {
   LegalDocumentContentReadDto,
@@ -12,6 +12,7 @@ import { LegalMarkdown } from "./LegalMarkdown";
 type LegalDocumentPageProps = { kind: PublicLegalDocumentKind };
 
 export function LegalDocumentPage({ kind }: LegalDocumentPageProps) {
+  const navigate = useNavigate();
   const [document, setDocument] = useState<LegalDocumentContentReadDto | null>(null);
   const [error, setError] = useState(false);
 
@@ -31,12 +32,21 @@ export function LegalDocumentPage({ kind }: LegalDocumentPageProps) {
     };
   }, [kind]);
 
+  function goBack() {
+    // React Router starts the in-app history index at zero on direct entry.
+    if (window.history.state?.idx > 0) {
+      navigate(-1);
+      return;
+    }
+    navigate(ROUTES.home, { replace: true });
+  }
+
   return (
     <main className="flex min-h-screen flex-col text-foreground">
       <section className="mx-auto w-full max-w-4xl flex-1 px-4 py-8 sm:px-6 lg:px-8">
-        <Link className="text-sm underline underline-offset-2" to={ROUTES.login}>
-          К входу
-        </Link>
+        <button className="text-sm underline underline-offset-2" onClick={goBack} type="button">
+          Назад
+        </button>
         {error ? (
           <div className="race-panel mt-5 p-5" role="alert">
             <h1 className="text-xl font-black uppercase">Документ недоступен</h1>
