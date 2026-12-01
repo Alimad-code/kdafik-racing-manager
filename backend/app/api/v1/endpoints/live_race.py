@@ -30,6 +30,7 @@ from app.services.tires import TIRE_COMPOUNDS
 from app.services.track_geometry import (
     TrackGeometryError,
     TrackGeometryProfile,
+    build_pit_lane_geometry,
     build_track_geometry_profile,
 )
 from app.services.weather import (
@@ -225,8 +226,17 @@ async def stream_live_race(
             climate=climate,
             weather_seed=weather_seed,
             track_geometry=_build_track_geometry(
-                stage.track.svg_path,
+                stage.track.racing_path,
                 float(stage.track.track_length_meters),
+            ),
+            pit_lane=(
+                build_pit_lane_geometry(
+                    stage.track.racing_path,
+                    stage.track.pit_lane_path,
+                    float(stage.track.track_length_meters),
+                )
+                if stage.track.pit_lane_path
+                else None
             ),
             seed=int(stage_id.int % 1000000),
         )

@@ -5,7 +5,6 @@ import { getActiveLegalDocuments } from "@/features/auth/api/authApi";
 import { useAuthStore } from "@/features/auth/model/useAuthStore";
 import { ApiError } from "@/features/season/api/apiClient";
 import type { LegalDocumentKind, LegalDocumentReadDto } from "@/features/season/api/backendDtos";
-import { seasonRepository } from "@/features/season/api/seasonDataSource";
 import { useSeasonStore } from "@/features/season/model/useSeasonStore";
 import { ROUTES } from "@/shared/constants/routes";
 import { cn } from "@/shared/lib/utils";
@@ -25,11 +24,6 @@ const EMPTY_CHECKS: LegalChecks = {
   personal_data_consent: false,
   user_agreement: false
 };
-
-function getPostAuthRoute() {
-  const activeSeason = seasonRepository.getActiveSeason();
-  return activeSeason?.status === "setup" ? ROUTES.seasonSetup : ROUTES.home;
-}
 
 function getAuthErrorMessage(code: string | null) {
   switch (code) {
@@ -62,11 +56,9 @@ export function LoginPage() {
   const navigate = useNavigate();
   const login = useAuthStore((state) => state.login);
   const register = useAuthStore((state) => state.register);
-  const authStatus = useAuthStore((state) => state.status);
   const authErrorCode = useAuthStore((state) => state.errorCode);
   const authIsLoading = useAuthStore((state) => state.isLoading);
   const clearAuthError = useAuthStore((state) => state.clearError);
-  const bootstrap = useSeasonStore((state) => state.bootstrap);
   const resetSessionState = useSeasonStore((state) => state.resetSessionState);
   const [mode, setMode] = useState<AuthMode>("login");
   const [displayName, setDisplayName] = useState("");
@@ -163,8 +155,6 @@ export function LoginPage() {
         return;
       }
       await login({ login: trimmedLogin, password });
-      await bootstrap();
-      navigate(getPostAuthRoute(), { replace: true });
     } catch (error) {
       if (error instanceof ApiError && error.code === "EMAIL_NOT_VERIFIED") {
         setLocalError("Завершите регистрацию по коду из письма.");
@@ -173,7 +163,7 @@ export function LoginPage() {
   }
 
   const errorMessage = localError ?? getAuthErrorMessage(authErrorCode);
-  const isSubmitting = authIsLoading || authStatus === "checking";
+  const isSubmitting = authIsLoading;
   const isRegisterDisabled =
     isSubmitting ||
     !documents ||

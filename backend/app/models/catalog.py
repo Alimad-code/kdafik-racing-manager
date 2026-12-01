@@ -4,6 +4,7 @@ from decimal import Decimal
 from typing import TYPE_CHECKING
 
 from sqlalchemy import (
+    JSON,
     CheckConstraint,
     ForeignKey,
     Index,
@@ -141,6 +142,7 @@ class Track(Base):
     laps: Mapped[int]
     length_km: Mapped[Decimal] = mapped_column(Numeric(5, 3))
     svg_path: Mapped[str] = mapped_column(Text)
+    geometry_layers: Mapped[dict | None] = mapped_column(JSON, nullable=True)
     track_length_meters: Mapped[Decimal] = mapped_column(Numeric(8, 1))
     rain_probability: Mapped[Decimal] = mapped_column(Numeric(4, 3))
     track_temperature_min_c: Mapped[Decimal] = mapped_column(Numeric(5, 1))
@@ -153,6 +155,14 @@ class Track(Base):
         cascade="all, delete-orphan",
         order_by="TrackSegment.segment_index",
     )
+
+    @property
+    def racing_path(self) -> str:
+        return (self.geometry_layers or {}).get("racing_line") or self.svg_path
+
+    @property
+    def pit_lane_path(self) -> str | None:
+        return (self.geometry_layers or {}).get("pit_lane")
 
     @property
     def climate(self) -> dict[str, float]:

@@ -32,7 +32,7 @@ export function getTrackViewBox(bounds: TrackBounds) {
  * Keeps every rendering of a catalog track path framed by its actual SVG bounds.
  * The path reference may still be used by callers for live-race geometry methods.
  */
-export function useTrackViewport(pathRef: RefObject<SVGPathElement | null>, svgPath?: string) {
+export function useTrackViewport(pathRef: RefObject<SVGGraphicsElement | null>, svgPath?: string) {
   const [viewBox, setViewBox] = useState(FALLBACK_TRACK_VIEWBOX);
 
   useLayoutEffect(() => {

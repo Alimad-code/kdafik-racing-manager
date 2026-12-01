@@ -10,13 +10,14 @@ import {
   updateMe
 } from "@/features/auth/api/authApi";
 import { useAuthStore } from "@/features/auth/model/useAuthStore";
+import { useSeasonStore } from "@/features/season/model/useSeasonStore";
 import type {
   LegalAcceptanceStatusReadDto,
   ProfileReadDto
 } from "@/features/season/api/backendDtos";
 import type { User } from "@/entities";
 import { ROUTES } from "@/shared/constants/routes";
-import { Button, Modal, PageHeader, PageSurface, SectionHeader } from "@/shared/ui";
+import { Button, ButtonLink, Modal, PageHeader, PageSurface, SectionHeader } from "@/shared/ui";
 import { useNavigate } from "react-router-dom";
 
 const inputClass =
@@ -38,6 +39,7 @@ export function ProfilePage() {
   const user = useAuthStore((state) => state.user);
   const updateUser = useAuthStore((state) => state.updateUser);
   const logout = useAuthStore((state) => state.logout);
+  const isSeasonSetup = useSeasonStore((state) => state.seasonStatus === "setup");
   const [profile, setProfile] = useState<ProfileReadDto | null>(null);
   const [displayName, setDisplayName] = useState(user?.displayName ?? "");
   const [profileError, setProfileError] = useState("");
@@ -254,7 +256,17 @@ export function ProfilePage() {
 
   return (
     <PageSurface className="mx-auto w-full max-w-4xl">
-      <PageHeader title="Профиль" description="Данные аккаунта и настройки безопасности." />
+      <PageHeader
+        title="Профиль"
+        description="Данные аккаунта и настройки безопасности."
+        actions={
+          isSeasonSetup ? (
+            <ButtonLink to={ROUTES.seasonSetup} variant="secondary">
+              Вернуться к настройке состава
+            </ButtonLink>
+          ) : null
+        }
+      />
 
       <div className="grid gap-4 lg:grid-cols-2">
         <section className="race-panel p-4 sm:p-5">

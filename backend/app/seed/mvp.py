@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session, sessionmaker
 
 from app.core.config import get_settings
 from app.models import Driver, SeasonStage, Team, Track, TrackSegment
+from app.seed.monza import monza_geometry, monza_map_artwork
 from app.services.track_geometry import (
     average_raw_svg_length,
     build_track_geometry_profile,
@@ -553,37 +554,37 @@ TRACKS: list[dict[str, Any]] = [
 MVP_CALENDAR: list[dict[str, Any]] = [
     {
         "stage_number": 1,
-        "track_id": "track-sakhir",
+        "track_id": "track-monza",
         "weekend_date": date(2026, 3, 1),
     },
     {
         "stage_number": 2,
-        "track_id": "track-imola",
+        "track_id": "track-sakhir",
         "weekend_date": date(2026, 3, 15),
     },
     {
         "stage_number": 3,
-        "track_id": "track-monaco",
+        "track_id": "track-imola",
         "weekend_date": date(2026, 4, 5),
     },
     {
         "stage_number": 4,
-        "track_id": "track-silverstone",
+        "track_id": "track-monaco",
         "weekend_date": date(2026, 4, 19),
     },
     {
         "stage_number": 5,
-        "track_id": "track-zandvoort",
+        "track_id": "track-silverstone",
         "weekend_date": date(2026, 5, 3),
     },
     {
         "stage_number": 6,
-        "track_id": "track-spa",
+        "track_id": "track-zandvoort",
         "weekend_date": date(2026, 5, 17),
     },
     {
         "stage_number": 7,
-        "track_id": "track-monza",
+        "track_id": "track-spa",
         "weekend_date": date(2026, 6, 7),
     },
     {
@@ -632,6 +633,7 @@ def seed_mvp_catalog(session: Session) -> SeedSummary:
     for track in TRACKS:
         track_payload = dict(track)
         track_payload["svg_path"] = svg_path_for_track(track)
+        track_payload["geometry_layers"] = geometry_layers_for_track(track)
         track_payload["track_length_meters"] = track_length_meters(track)
         track_payload["length_km"] = (
             track_payload["track_length_meters"] / Decimal("1000")
@@ -693,18 +695,19 @@ def update_existing_season_stages(session: Session) -> None:
 
 
 def track_length_meters(track: dict[str, Any]) -> Decimal:
-    average_length = average_raw_svg_length(svg_path_for_track(item) for item in TRACKS)
+    # Keep the existing physical distances when importing new drawing coordinates.
+    average_length = average_raw_svg_length(TRACK_SVG_PATHS.values())
     normalized_length = normalized_track_length_meters(
-        raw_svg_path_length(svg_path_for_track(track)),
+        raw_svg_path_length(TRACK_SVG_PATHS[track["id"]]),
         average_length,
     )
     return Decimal(str(normalized_length)).quantize(Decimal("0.1"))
 
 
-def track_laps(track: dict[str, Any]) -> int:
+def track_laps(track: dict[str, Any], *, racing_path: str | None = None) -> int:
     length = float(track_length_meters(track))
     profile = build_track_geometry_profile(
-        svg_path_for_track(track),
+        racing_path or racing_path_for_track(track),
         track_length_meters=length,
     )
     return derived_laps_for_race(predicted_lap_seconds(profile, length))
@@ -921,15 +924,29 @@ TRACK_SVG_PATHS: dict[str, str] = {
 
 
 def svg_path_for_track(track: dict[str, Any]) -> str:
+    if track["id"] == "track-monza":
+        return monza_map_artwork()[0]
     try:
         return TRACK_SVG_PATHS[track["id"]]
     except KeyError as error:
         raise ValueError(f"No SVG path configured for track {track['id']!r}") from error
 
 
-def track_segments_for_track(track: dict[str, Any]) -> list[dict[str, Any]]:
+def geometry_layers_for_track(track: dict[str, Any]) -> dict[str, Any] | None:
+    if track["id"] != "track-monza":
+        return None
+    return {**monza_geometry()[1], **monza_map_artwork()[1]}
+
+
+def racing_path_for_track(track: dict[str, Any]) -> str:
+    return (geometry_layers_for_track(track) or {}).get("racing_line") or svg_path_for_track(track)
+
+
+def track_segments_for_track(
+    track: dict[str, Any], *, racing_path: str | None = None
+) -> list[dict[str, Any]]:
     length = float(track_length_meters(track))
-    svg_path = svg_path_for_track(track)
+    svg_path = racing_path or racing_path_for_track(track)
     return [
         {
             "track_id": track["id"],

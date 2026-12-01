@@ -1,587 +1,273 @@
-import { useEffect } from "react";
-import { useNavigate } from "react-router-dom";
+import { useEffect, useRef } from "react";
+import { Check } from "lucide-react";
+import type { Driver } from "@/entities";
 import { seasonRepository } from "@/features/season/api/seasonDataSource";
-import { useSeasonStore } from "@/features/season/model/useSeasonStore";
-import { formatMoney, getDriver, getTeam } from "@/features/season/lib/seasonViewData";
-import { ROUTES } from "@/shared/constants/routes";
+import { useSeasonStore, type RosterStep } from "@/features/season/model/useSeasonStore";
 import { cn } from "@/shared/lib/utils";
-import {
-  ActionPanel,
-  BudgetPanel,
-  Button,
-  ButtonLink,
-  InfoChip,
-  MetricRow,
-  PageHeader,
-  PageSurface,
-  SectionHeader,
-  StatusBadge,
-  TeamIcon
-} from "@/shared/ui";
+import { Button, PageHeader, PageSurface } from "@/shared/ui";
+import { DriverCatalog, TeamCatalog } from "./RosterCatalogs";
+import { RosterReview } from "./RosterReview";
+import { formatRosterMoney, getTeamSetupCost, roundRosterMoney } from "./rosterBudget";
 
-function getAverage(values: number[]) {
-  if (!values.length) {
-    return 0;
-  }
-
-  return Math.round(values.reduce((total, value) => total + value, 0) / values.length);
-}
+const steps = [
+  { id: "team", label: "Команда", title: "Выберите команду" },
+  { id: "drivers", label: "Пилоты", title: "Выберите двух пилотов" },
+  { id: "review", label: "Подтверждение", title: "Проверьте состав" }
+] as const;
 
 export function SeasonSetupPage() {
   const selectedTeamId = useSeasonStore((state) => state.selectedTeamId);
   const selectedDriverIds = useSeasonStore((state) => state.selectedDriverIds);
-  const budget = useSeasonStore((state) => state.budget);
+  const startingBudget = useSeasonStore((state) => state.budget.startingMillions);
+  const availableBudget = useSeasonStore((state) => state.budget.availableMillions);
   const selectTeam = useSeasonStore((state) => state.selectTeam);
   const setDrivers = useSeasonStore((state) => state.setDrivers);
   const confirmRoster = useSeasonStore((state) => state.confirmRoster);
-  const isLoading = useSeasonStore((state) => state.isLoading);
+  const rosterStep = useSeasonStore((state) => state.rosterStep);
+  const setRosterStep = useSeasonStore((state) => state.setRosterStep);
+  const isSubmitting = useSeasonStore((state) => state.isLoading);
   const errorMessage = useSeasonStore((state) => state.errorMessage);
-  const navigate = useNavigate();
+  const stepHeading = useRef<HTMLHeadingElement>(null);
 
-  const drivers = seasonRepository.getDrivers();
   const teams = seasonRepository.getTeams();
-  const activeSeason = seasonRepository.getActiveSeason();
-  const persistedTeamId = activeSeason?.selectedTeamId || null;
-  const persistedDriverIds = activeSeason?.selectedDriverIds ?? [];
-  const isRosterConfirmed = Boolean(
-    activeSeason &&
-    activeSeason.status !== "setup" &&
-    persistedTeamId &&
-    persistedDriverIds.length === 2
+  const drivers = seasonRepository.getDrivers();
+  const selectedDrivers = selectedDriverIds
+    .map((id) => drivers.find((driver) => driver.id === id))
+    .filter((driver): driver is Driver => Boolean(driver));
+  const cheapestDrivers = [...drivers].sort((left, right) => left.price - right.price);
+  const cheapestPairCost =
+    cheapestDrivers.length < 2
+      ? Infinity
+      : roundRosterMoney(cheapestDrivers[0].price + cheapestDrivers[1].price);
+  const teamOptions = teams.map((team) => {
+    const requiredCost = getTeamSetupCost(team);
+    const driverBudget = roundRosterMoney(availableBudget - requiredCost);
+    return { team, requiredCost, driverBudget, canAffordPair: driverBudget >= cheapestPairCost };
+  });
+  const selectedTeam = teamOptions.find(({ team }) => team.id === selectedTeamId);
+  const hasTeam = Boolean(selectedTeam?.canAffordPair);
+  const driverCost = roundRosterMoney(
+    selectedDrivers.reduce((sum, driver) => sum + driver.price, 0)
   );
+  const remainingBudget = roundRosterMoney((selectedTeam?.driverBudget ?? 0) - driverCost);
+  const pairSelected =
+    selectedDrivers.length === 2 && selectedDrivers[0].id !== selectedDrivers[1].id;
+  const canReview = hasTeam && pairSelected && remainingBudget >= 0;
+  const step = !hasTeam ? "team" : rosterStep === "review" && !canReview ? "drivers" : rosterStep;
+  const activeStepIndex = steps.findIndex(({ id }) => id === step);
+  const canChooseDrivers = selectedDrivers.length < 2;
 
   useEffect(() => {
-    if (isRosterConfirmed) {
-      navigate(ROUTES.home, { replace: true });
-    }
-  }, [isRosterConfirmed, navigate]);
+    window.scrollTo({ top: 0, behavior: "instant" });
+    stepHeading.current?.focus({ preventScroll: true });
+  }, [step]);
 
-  const activeTeamId = selectedTeamId ?? persistedTeamId ?? "";
-  const selectedTeam = getTeam(activeTeamId);
-  const selectedDrivers = selectedDriverIds.map(getDriver);
-  const hasCatalog = teams.length > 0 && drivers.length > 0;
-  const hasSelectedTeam = Boolean(activeTeamId && teams.some((team) => team.id === activeTeamId));
-  const hasTwoDrivers = selectedDriverIds.length === 2;
-  const hasUniqueDrivers = new Set(selectedDriverIds).size === selectedDriverIds.length;
-  const startingBudget = budget.startingMillions;
-  const driverCost = selectedDrivers.reduce((total, driver) => total + driver.price, 0);
-  const teamCost = hasSelectedTeam ? selectedTeam.price : 0;
-  const carBuildCost = hasSelectedTeam ? selectedTeam.carBuildCost * 2 : 0;
-  const minimumRepairReserve = hasSelectedTeam ? selectedTeam.minimumRepairReserve : 0;
-  const minimumSetupReserve = hasSelectedTeam ? selectedTeam.minimumSetupReserve : 0;
-  const minimumReserve = hasSelectedTeam ? selectedTeam.minimumReserve : 0;
-  const rosterCost = driverCost + teamCost + carBuildCost;
-  const requiredTotal = rosterCost + minimumReserve;
-  const previewFreeBudget = startingBudget - requiredTotal;
-  const displayedAvailableBudget = isRosterConfirmed
-    ? budget.availableMillions
-    : startingBudget - rosterCost;
-  const displayedRepairReserve = isRosterConfirmed
-    ? budget.repairReserveMillions
-    : minimumRepairReserve;
-  const displayedSetupReserve = isRosterConfirmed
-    ? budget.setupReserveMillions
-    : minimumSetupReserve;
-  const displayedFreeBudget = isRosterConfirmed ? budget.freeMillions : previewFreeBudget;
-  const isBudgetValid = requiredTotal <= startingBudget;
-  const isRosterValid =
-    hasCatalog && hasSelectedTeam && hasTwoDrivers && hasUniqueDrivers && isBudgetValid;
-  const averagePace = getAverage(selectedDrivers.map((driver) => driver.pace));
-  const averageStability = getAverage(selectedDrivers.map((driver) => driver.stability));
-  const validationReasons = [
-    !hasCatalog ? "Каталог пилотов и команд еще не загружен." : null,
-    !hasSelectedTeam ? "Нужно выбрать одну команду." : null,
-    !hasTwoDrivers ? "Нужно выбрать ровно двух пилотов." : null,
-    !hasUniqueDrivers ? "Пилоты в составе не должны повторяться." : null,
-    !isBudgetValid ? "Стоимость состава превышает доступный стартовый бюджет." : null
-  ].filter(Boolean);
-  const rosterStatus = isRosterConfirmed
-    ? "Состав подтвержден"
-    : isRosterValid
-      ? "Состав готов к подтверждению"
-      : (validationReasons[0] ?? "Состав требует проверки");
-  const primaryActionLabel = isRosterConfirmed
-    ? "Открыть календарь"
-    : isLoading
-      ? "Подтверждаем..."
-      : "Подтвердить состав";
-
-  function canCompleteRosterWith(candidateId: string) {
-    if (!hasSelectedTeam) {
-      return false;
+  function getBudgetReason(driver: Driver) {
+    if (roundRosterMoney(remainingBudget - driver.price) < 0) {
+      return "Не хватает бюджета";
     }
 
-    const candidate = getDriver(candidateId);
-    const fixedCost = teamCost + carBuildCost + minimumReserve;
-
-    if (selectedDriverIds.length === 0) {
-      return drivers.some(
-        (other) =>
-          other.id !== candidateId && fixedCost + candidate.price + other.price <= startingBudget
-      );
+    if (selectedDrivers.length === 0) {
+      const partner = cheapestDrivers.find(({ id }) => id !== driver.id);
+      if (!partner || roundRosterMoney(remainingBudget - driver.price - partner.price) < 0) {
+        return "Не хватит на второго пилота";
+      }
     }
 
-    if (selectedDriverIds.length === 1) {
-      const firstDriver = getDriver(selectedDriverIds[0]);
-      return (
-        firstDriver.id !== candidateId &&
-        fixedCost + firstDriver.price + candidate.price <= startingBudget
-      );
-    }
-
-    return false;
+    return undefined;
   }
+
+  const driverOptions = drivers.map((driver) => {
+    const selected = selectedDriverIds.includes(driver.id);
+    const reason = !selected && canChooseDrivers ? getBudgetReason(driver) : undefined;
+    return {
+      driver,
+      selected,
+      reason,
+      disabled: !selected && (!canChooseDrivers || Boolean(reason))
+    };
+  });
+  const shouldReplaceDriver =
+    selectedDrivers.length === 1 &&
+    driverOptions.every(({ selected, disabled }) => selected || disabled);
 
   function toggleDriver(driverId: string) {
-    if (isRosterConfirmed) {
-      return;
-    }
+    const option = driverOptions.find(({ driver }) => driver.id === driverId);
+    if (!option || option.disabled) return;
 
-    if (selectedDriverIds.includes(driverId)) {
-      setDrivers(selectedDriverIds.filter((id) => id !== driverId));
-      return;
-    }
-
-    if (selectedDriverIds.length < 2 && canCompleteRosterWith(driverId)) {
-      setDrivers([...selectedDriverIds, driverId]);
-    }
+    setDrivers(
+      option.selected
+        ? selectedDriverIds.filter((id) => id !== driverId)
+        : [...selectedDrivers.map(({ id }) => id), driverId]
+    );
   }
 
-  async function confirmComposition() {
-    if (isRosterConfirmed) {
-      navigate(ROUTES.seasonOverview);
-      return;
-    }
+  function goToStep(next: RosterStep) {
+    if (isSubmitting || next === step) return;
+    setRosterStep(next);
+  }
 
-    if (!isRosterValid) {
-      return;
-    }
+  async function submitRoster() {
+    if (!canReview || isSubmitting) return;
 
     try {
       await confirmRoster();
-      navigate(ROUTES.seasonOverview);
+      window.scrollTo({ top: 0, behavior: "instant" });
     } catch {
-      // Backend error details are kept in the store and rendered below.
+      // The store exposes the error so the user can retry with the same selection.
     }
   }
 
   return (
     <PageSurface>
-      <PageHeader
-        title="Настройка состава"
-        description="Выберите одну команду и ровно двух пилотов из доступного каталога. Перед подтверждением проверьте стоимость заявки, постройку двух болидов и резерв бюджета."
-        actions={
-          <ButtonLink
-            to={isRosterConfirmed ? ROUTES.seasonOverview : ROUTES.home}
-            variant="secondary"
-          >
-            {isRosterConfirmed ? "Календарь" : "Главная"}
-          </ButtonLink>
-        }
-        meta={
-          <>
-            <InfoChip label="Бюджет" value={formatMoney(startingBudget)} />
-            <InfoChip label="Команда" value={hasSelectedTeam ? selectedTeam.shortName : "-"} />
-            <InfoChip label="Пилоты" value={`${selectedDriverIds.length}/2`} />
-            <InfoChip label="Свободно" value={formatMoney(displayedFreeBudget)} />
-          </>
-        }
-      />
+      <PageHeader title="Настройка состава" />
+      <nav aria-label="Шаги настройки состава">
+        <ol className="grid grid-cols-[1fr_1fr_1.25fr] border border-border bg-card/70 sm:grid-cols-3">
+          {steps.map(({ id, label }, index) => {
+            const isCurrent = id === step;
+            const isComplete = index < activeStepIndex;
+            const canOpen = id === "team" || (id === "drivers" ? hasTeam : canReview);
 
-      <section className="grid gap-3 md:grid-cols-5">
-        <div className="race-panel p-4">
-          <p className="metadata-label">Стартовый бюджет</p>
-          <p className="mt-2 timing-value text-2xl">{formatMoney(startingBudget)}</p>
-        </div>
-        <div className="race-panel p-4">
-          <p className="metadata-label">Стоимость заявки</p>
-          <p className="mt-2 timing-value text-2xl">{formatMoney(rosterCost)}</p>
-        </div>
-        <div className="race-panel p-4">
-          <p className="metadata-label">Фонд ремонта</p>
-          <p className="mt-2 timing-value text-2xl">{formatMoney(displayedRepairReserve)}</p>
-        </div>
-        <div className="race-panel p-4">
-          <p className="metadata-label">Фонд настроек</p>
-          <p className="mt-2 timing-value text-2xl">{formatMoney(displayedSetupReserve)}</p>
-        </div>
-        <div
-          className={cn(
-            "race-panel p-4",
-            isBudgetValid || isRosterConfirmed ? "border-success/40" : "border-danger/40"
-          )}
+            return (
+              <li key={id} className="min-w-0 border-r border-border last:border-r-0">
+                <button
+                  type="button"
+                  aria-current={isCurrent ? "step" : undefined}
+                  disabled={!canOpen || isSubmitting}
+                  onClick={() => goToStep(id)}
+                  className={cn(
+                    "flex min-h-12 w-full items-center justify-center gap-1.5 px-1 py-2 text-[11px] font-bold transition-colors focus-visible:outline focus-visible:-outline-offset-2 focus-visible:outline-ring sm:justify-start sm:gap-3 sm:px-4 sm:text-sm",
+                    isCurrent
+                      ? "bg-primary/15 text-foreground shadow-insetLine"
+                      : "text-muted-foreground",
+                    canOpen && !isCurrent && "hover:bg-muted/40",
+                    !canOpen && "cursor-not-allowed"
+                  )}
+                >
+                  <span
+                    aria-hidden="true"
+                    className={cn(
+                      "grid size-4 shrink-0 place-items-center border border-border font-mono text-[10px] sm:size-6 sm:text-xs",
+                      isCurrent && "border-primary bg-primary text-primary-foreground",
+                      isComplete && "border-primary/40 text-foreground"
+                    )}
+                  >
+                    {isComplete ? <Check className="size-3" /> : index + 1}
+                  </span>
+                  {label}
+                </button>
+              </li>
+            );
+          })}
+        </ol>
+      </nav>
+
+      <section className="space-y-3" aria-labelledby="roster-step-heading">
+        <h2
+          id="roster-step-heading"
+          ref={stepHeading}
+          tabIndex={-1}
+          className="text-xl font-black uppercase tracking-tight outline-none sm:text-2xl"
         >
-          <p className="metadata-label">Свободные средства</p>
-          <p
-            className={cn(
-              "mt-2 timing-value text-2xl",
-              displayedFreeBudget < 0 ? "text-danger" : "text-success"
+          {steps[activeStepIndex].title}
+        </h2>
+
+        {step === "team" && (
+          <>
+            <p className="text-sm text-muted-foreground">
+              В обязательные расходы входят заявка, два болида и фонды ремонта и настроек.
+            </p>
+            {teams.length > 0 && drivers.length >= 2 ? (
+              <TeamCatalog
+                options={teamOptions}
+                selectedId={selectedTeamId}
+                onSelect={selectTeam}
+              />
+            ) : (
+              <p className="race-panel p-4 text-sm text-warning">
+                Каталог команд или пилотов недоступен.
+              </p>
             )}
-          >
-            {formatMoney(displayedFreeBudget)}
-          </p>
-        </div>
+          </>
+        )}
+        {step === "drivers" && (
+          <>
+            {remainingBudget < 0 || shouldReplaceDriver ? (
+              <p className="text-sm text-warning" role="status">
+                Замените пилота или выберите другую команду, чтобы уложиться в бюджет.
+              </p>
+            ) : null}
+            <DriverCatalog options={driverOptions} onToggle={toggleDriver} />
+          </>
+        )}
+        {step === "review" && selectedTeam && (
+          <RosterReview
+            team={selectedTeam.team}
+            drivers={selectedDrivers}
+            driverCost={driverCost}
+            startingBudget={startingBudget}
+            remainingBudget={remainingBudget}
+            isSubmitting={isSubmitting}
+            onEditTeam={() => goToStep("team")}
+            onEditDrivers={() => goToStep("drivers")}
+          />
+        )}
       </section>
 
-      {isRosterConfirmed ? (
-        <section className="border border-success/35 bg-success/10 p-5 shadow-insetLine">
-          <div className="flex flex-wrap items-start justify-between gap-4">
-            <div>
-              <p className="text-xs font-black uppercase tracking-[0.2em] text-success">
-                Состав зафиксирован
-              </p>
-              <p className="mt-3 max-w-3xl text-sm leading-6 text-foreground">
-                Состав уже подтвержден для текущей сессии. Этот экран остается протоколом состава, а
-                следующий рабочий шаг находится в календаре сезона.
-              </p>
-            </div>
-            <ButtonLink to={ROUTES.seasonOverview}>Открыть календарь</ButtonLink>
-          </div>
-        </section>
-      ) : null}
-
-      <div className="grid min-w-0 gap-5 xl:grid-cols-[minmax(0,1fr)_minmax(330px,400px)]">
-        <section className="min-w-0 space-y-5">
-          <section className="space-y-3">
-            <SectionHeader
-              title="1. Команда"
-              description="Команда задает стоимость заявки, рейтинг болида, надежность и цену постройки двух болидов."
-            />
-            <div className="race-panel divide-y divide-border overflow-hidden">
-              {teams.map((team) => {
-                const isSelected = team.id === activeTeamId;
-
-                return (
-                  <button
-                    key={team.id}
-                    aria-pressed={isSelected}
-                    className={cn(
-                      "grid w-full gap-4 px-4 py-3 text-left transition hover:bg-muted/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background md:grid-cols-[1fr_82px_100px_92px_150px]",
-                      isSelected && "bg-primary/10 shadow-insetLine",
-                      isRosterConfirmed && "cursor-not-allowed"
-                    )}
-                    disabled={isRosterConfirmed}
-                    type="button"
-                    onClick={() => selectTeam(team.id)}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-3">
-                        <TeamIcon className="size-5" color={team.color} teamId={team.id} />
-                        <h3 className="text-base font-black uppercase text-foreground">
-                          {team.shortName}
-                        </h3>
-                        <StatusBadge variant={isSelected ? "live" : "neutral"}>
-                          {isSelected ? "Выбрана" : "Доступна"}
-                        </StatusBadge>
-                      </div>
-                      <p className="mt-1 text-xs font-bold uppercase tracking-[0.14em] text-muted-foreground">
-                        {team.powerUnit} / {team.baseCountry}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="metadata-label">Заявка</p>
-                      <p className="mt-1 timing-value">{formatMoney(team.price)}</p>
-                    </div>
-                    <div>
-                      <p className="metadata-label">Рейтинг болида</p>
-                      <p className="mt-1 timing-value">{team.carRating}</p>
-                    </div>
-                    <div>
-                      <p className="metadata-label">2 болида</p>
-                      <p className="mt-1 timing-value">{formatMoney(team.carBuildCost * 2)}</p>
-                    </div>
-                    <div>
-                      <p className="metadata-label">Резервы</p>
-                      <p className="mt-1 text-xs font-bold text-foreground">
-                        Ремонт {formatMoney(team.minimumRepairReserve)}
-                      </p>
-                      <p className="mt-1 text-xs font-bold text-muted-foreground">
-                        Настройки {formatMoney(team.minimumSetupReserve)}
-                      </p>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-
-          <section className="space-y-3">
-            <SectionHeader
-              title="2. Пилоты"
-              description="Нужно ровно два пилота. Уже выбранного пилота можно снять повторным нажатием, пока состав не подтвержден."
-            />
-            <div className="grid gap-3 md:grid-cols-2">
-              {[0, 1].map((slotIndex) => {
-                const driver = selectedDrivers[slotIndex];
-
-                return (
-                  <div
-                    key={slotIndex}
-                    className={cn(
-                      "race-panel p-4",
-                      driver ? "border-primary/50 bg-primary/10" : "border-dashed"
-                    )}
-                  >
-                    <p className="metadata-label">Слот {slotIndex + 1}</p>
-                    <p className="mt-2 text-lg font-black uppercase text-foreground">
-                      {driver ? `${driver.firstName} ${driver.lastName}` : "Пусто"}
-                    </p>
-                    <p className="mt-1 text-xs font-bold uppercase tracking-[0.14em] text-muted-foreground">
-                      {driver
-                        ? `${driver.code} / темп ${driver.pace} / стабильность ${driver.stability} / ${formatMoney(driver.price)}`
-                        : "Выберите пилота из списка ниже"}
-                    </p>
-                  </div>
-                );
-              })}
-            </div>
-
-            <div className="race-panel divide-y divide-border overflow-hidden">
-              {drivers.map((driver) => {
-                const isSelected = selectedDriverIds.includes(driver.id);
-                const slotsAreFull = !isSelected && selectedDriverIds.length >= 2;
-                const fitsBudget = isSelected || canCompleteRosterWith(driver.id);
-                const isUnavailable =
-                  !isSelected && (!hasSelectedTeam || slotsAreFull || !fitsBudget);
-                const isInvalidSelectedDriver = isSelected && hasTwoDrivers && !isBudgetValid;
-                const statusLabel = isSelected
-                  ? isInvalidSelectedDriver
-                    ? "Не укладывается"
-                    : "В составе"
-                  : !hasSelectedTeam
-                    ? "Сначала выберите команду"
-                    : slotsAreFull
-                      ? "Слоты заняты"
-                      : !fitsBudget
-                        ? "Недоступен по бюджету"
-                        : "Выбрать";
-
-                return (
-                  <button
-                    key={driver.id}
-                    aria-pressed={isSelected}
-                    className={cn(
-                      "grid w-full gap-4 px-4 py-3 text-left transition hover:bg-muted/25 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-2 focus-visible:ring-offset-background md:grid-cols-[1fr_78px_92px_92px]",
-                      isSelected && !isInvalidSelectedDriver && "bg-primary/10 shadow-insetLine",
-                      isInvalidSelectedDriver && "border-danger/50 bg-danger/10 shadow-insetLine",
-                      (isUnavailable || isRosterConfirmed) &&
-                        "cursor-not-allowed opacity-55 hover:bg-transparent"
-                    )}
-                    disabled={isUnavailable || isRosterConfirmed}
-                    type="button"
-                    onClick={() => toggleDriver(driver.id)}
-                  >
-                    <div className="min-w-0">
-                      <div className="flex flex-wrap items-center gap-3">
-                        <h3 className="text-base font-black uppercase text-foreground">
-                          {driver.firstName} {driver.lastName}
-                        </h3>
-                        <StatusBadge
-                          variant={
-                            isInvalidSelectedDriver
-                              ? "danger"
-                              : isSelected
-                                ? "completed"
-                                : isUnavailable
-                                  ? "scheduled"
-                                  : "neutral"
-                          }
-                        >
-                          {statusLabel}
-                        </StatusBadge>
-                      </div>
-                      <p className="mt-1 text-xs font-bold uppercase tracking-[0.14em] text-muted-foreground">
-                        #{driver.number} {driver.code} / {driver.nationality}
-                      </p>
-                    </div>
-                    <div>
-                      <p className="metadata-label">Темп</p>
-                      <p className="mt-1 timing-value">{driver.pace}</p>
-                    </div>
-                    <div>
-                      <p className="metadata-label">Стаб.</p>
-                      <p className="mt-1 timing-value">{driver.stability}</p>
-                    </div>
-                    <div>
-                      <p className="metadata-label">Цена</p>
-                      <p className="mt-1 timing-value">{formatMoney(driver.price)}</p>
-                    </div>
-                  </button>
-                );
-              })}
-            </div>
-          </section>
-        </section>
-
-        <aside className="min-w-0 space-y-4 xl:sticky xl:top-6 xl:self-start">
-          <SectionHeader
-            title="Проверка состава"
-            description="Финальный протокол перед сохранением данных: команда, два пилота и бюджет без отрицательного остатка."
-          />
-          <div
-            className={cn(
-              "race-panel p-4",
-              isRosterValid || isRosterConfirmed
-                ? "border-success/40 bg-success/10"
-                : hasTwoDrivers && !isBudgetValid
-                  ? "border-danger/40 bg-danger/10"
-                  : "border-warning/40 bg-warning/10"
-            )}
+      <div className="sticky bottom-0 z-20 border border-border bg-background p-2.5 shadow-[0_-6px_20px_hsl(var(--background)/0.65)] sm:p-3">
+        {step === "review" && errorMessage && (
+          <p
+            className="mb-3 border border-danger/40 bg-danger/10 px-3 py-2 text-sm text-danger"
+            role="alert"
           >
-            <div className="flex items-start justify-between gap-3">
-              <div>
-                <p className="metadata-label">Статус</p>
-                <p className="mt-2 text-lg font-black uppercase text-foreground">{rosterStatus}</p>
-              </div>
-              <StatusBadge
-                variant={
-                  isRosterValid || isRosterConfirmed
-                    ? "success"
-                    : hasTwoDrivers && !isBudgetValid
-                      ? "danger"
-                      : "warning"
-                }
-              >
-                {isRosterValid || isRosterConfirmed ? "Валиден" : "Проверка"}
-              </StatusBadge>
-            </div>
-            <div className="mt-4 border-t border-border pt-2">
-              <MetricRow
-                label="Команда"
-                value={hasSelectedTeam ? selectedTeam.shortName : "-"}
-                detail={
-                  hasSelectedTeam
-                    ? `${selectedTeam.powerUnit} / ${selectedTeam.baseCountry}`
-                    : "Не выбрана"
-                }
-              />
-              <MetricRow
-                label="Пилоты"
-                value={`${selectedDriverIds.length}/2`}
-                detail={
-                  selectedDrivers.length
-                    ? selectedDrivers
-                        .map((driver) => `${driver.firstName} ${driver.lastName}`)
-                        .join(" / ")
-                    : "Нужны два пилота"
-                }
-              />
-              <MetricRow
-                label="Средний темп"
-                value={selectedDrivers.length ? averagePace : "-"}
-                detail="По выбранным пилотам"
-              />
-              <MetricRow
-                label="Средняя стабильность"
-                value={selectedDrivers.length ? averageStability : "-"}
-                detail="Риск ошибок и сходов"
-              />
-              <MetricRow
-                label="Свободные средства"
-                value={formatMoney(displayedFreeBudget)}
-                detail={
-                  isBudgetValid || isRosterConfirmed
-                    ? "Состав укладывается в бюджет"
-                    : "Стоимость выше лимита"
-                }
-                trend={isBudgetValid || isRosterConfirmed ? "up" : "down"}
-              />
-            </div>
-          </div>
-
-          <BudgetPanel
-            title="Бюджетный протокол"
-            overview={[
-              {
-                label: "Бюджет",
-                value: formatMoney(startingBudget)
-              },
-              {
-                label: "Заявка",
-                value: formatMoney(rosterCost)
-              },
-              {
-                label: "Ремонт",
-                value: formatMoney(displayedRepairReserve)
-              },
-              {
-                label: "Настройки",
-                value: formatMoney(displayedSetupReserve)
-              },
-              {
-                label: "Свободно",
-                value: formatMoney(displayedFreeBudget),
-                emphasis:
-                  displayedFreeBudget < 0
-                    ? "danger"
-                    : displayedFreeBudget <= startingBudget * 0.15
-                      ? "warning"
-                      : "success"
-              }
-            ]}
-            lines={[
-              {
-                label: "Пилоты",
-                value: formatMoney(driverCost),
-                detail: "Сумма цен выбранных пилотов",
-                trend: "down"
-              },
-              {
-                label: "Командная заявка",
-                value: formatMoney(teamCost),
-                detail: hasSelectedTeam ? selectedTeam.shortName : "Команда не выбрана",
-                trend: "down"
-              },
-              {
-                label: "Постройка 2 болидов",
-                value: formatMoney(carBuildCost),
-                detail: hasSelectedTeam
-                  ? `${formatMoney(selectedTeam.carBuildCost)} за болид`
-                  : "Команда не выбрана",
-                trend: "down"
-              }
-            ]}
-            summary={{
-              label: "Доступно всего",
-              value: formatMoney(displayedAvailableBudget),
-              detail: isRosterConfirmed
-                ? "Все неистраченные деньги: фонды ремонта и настроек плюс свободная часть."
-                : "Остаток после заявки до разделения на обязательные фонды и свободные деньги."
-            }}
-          />
-        </aside>
-      </div>
-
-      <ActionPanel
-        title={isRosterConfirmed ? "Состав подтвержден" : "Подтвердить состав"}
-        description={
-          isRosterConfirmed
-            ? "Выбранная команда, два пилота, бюджет и болиды зафиксированы. Продолжайте сезон через календарь."
-            : isRosterValid
-              ? `${selectedTeam.shortName}: ${selectedDrivers
-                  .map((driver) => `${driver.firstName} ${driver.lastName}`)
-                  .join(
-                    " / "
-                  )}. После подтверждения система сохранит состав, создаст болиды и откроет календарь сезона.`
-              : validationReasons.join(" ")
-        }
-      >
-        {errorMessage ? (
-          <p className="border border-danger/40 bg-danger/10 px-3 py-2 text-sm font-bold text-danger">
             {errorMessage}
           </p>
-        ) : null}
-        <Button
-          disabled={(!isRosterConfirmed && !isRosterValid) || isLoading}
-          type="button"
-          onClick={confirmComposition}
-        >
-          {primaryActionLabel}
-        </Button>
-        <ButtonLink to={ROUTES.home} variant="secondary">
-          Главная
-        </ButtonLink>
-      </ActionPanel>
+        )}
+        <div className="flex flex-wrap items-center justify-between gap-2 sm:gap-4">
+          {step === "team" && (
+            <div>
+              <p className="metadata-label max-sm:text-[10px] max-sm:tracking-[0.1em]">
+                Стартовый бюджет
+              </p>
+              <p className="timing-value">{formatRosterMoney(startingBudget)}</p>
+            </div>
+          )}
+          {step === "drivers" && (
+            <div role="status">
+              <p className="metadata-label">
+                {remainingBudget < 0
+                  ? "Не хватает"
+                  : pairSelected
+                    ? "Свободный остаток"
+                    : "Осталось на пилотов"}
+              </p>
+              <p className={cn("timing-value", remainingBudget < 0 && "text-danger")}>
+                {formatRosterMoney(Math.abs(remainingBudget))}
+              </p>
+            </div>
+          )}
+          {step === "review" && (
+            <p className="timing-value">После подтверждения состав изменить нельзя</p>
+          )}
+          <div className="ml-auto flex flex-wrap items-center justify-end gap-2">
+            {step === "team" && (
+              <Button disabled={!hasTeam} onClick={() => goToStep("drivers")}>
+                К выбору пилотов
+              </Button>
+            )}
+            {step === "drivers" && (
+              <Button disabled={!canReview} onClick={() => goToStep("review")}>
+                Проверить состав
+              </Button>
+            )}
+            {step === "review" && (
+              <Button disabled={isSubmitting} onClick={() => void submitRoster()}>
+                {isSubmitting ? "Подтверждаем..." : "Подтвердить состав"}
+              </Button>
+            )}
+          </div>
+        </div>
+      </div>
     </PageSurface>
   );
 }

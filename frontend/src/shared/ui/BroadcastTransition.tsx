@@ -3,6 +3,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { useBlocker } from "react-router-dom";
 import { KdafikLogo } from "@/shared/ui/KdafikLogo";
 import { prefersReducedMotion } from "@/shared/ui/useBroadcastTransitionPreference";
+import { BroadcastRouteReadyContext } from "@/shared/ui/broadcastRouteReadiness";
 
 const WIPE_DURATION_MS = 700;
 const COVER_HOLD_MS = 550;
@@ -144,7 +145,9 @@ export function BroadcastRouteTransition({
 
   return (
     <>
-      {children}
+      <BroadcastRouteReadyContext.Provider value={transitionState === "idle"}>
+        {children}
+      </BroadcastRouteReadyContext.Provider>
       <BroadcastWipe
         state={transitionState}
         onPhaseComplete={transitionState === "wiping_in" ? finishWipeIn : finishWipeOut}

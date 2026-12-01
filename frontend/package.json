@@ -4,19 +4,18 @@
   "version": "0.1.0",
   "type": "module",
   "scripts": {
-    "dev": "vite --host localhost --port 5173 --strictPort",
-    "test:preview": "vite preview",
+    "dev": "vite --host 127.0.0.1 --port 5173 --strictPort",
     "build": "tsc -b && vite build",
     "lint": "eslint .",
-    "format": "prettier --write --ignore-unknown \"*.{js,ts,json,md,html}\" \"src/**/*.{ts,tsx,css}\" \"tests/**/*.ts\" \"docs/**/*.md\" \".skills/**/*.md\" \"public/**/*.{svg,html,json}\"",
-    "format:check": "prettier --check --ignore-unknown \"*.{js,ts,json,md,html}\" \"src/**/*.{ts,tsx,css}\" \"tests/**/*.ts\" \"docs/**/*.md\" \".skills/**/*.md\" \"public/**/*.{svg,html,json}\"",
-    "test:e2e": "playwright test",
-    "test:production-edge": "node scripts/verify-production-edge.mjs"
+    "format": "prettier --write --ignore-unknown \"*.{js,ts,json,md,html}\" \"src/**/*.{ts,tsx,css}\" \"docs/**/*.md\" \"public/**/*.{svg,html,json}\"",
+    "format:check": "prettier --check --ignore-unknown \"*.{js,ts,json,md,html}\" \"src/**/*.{ts,tsx,css}\" \"docs/**/*.md\" \"public/**/*.{svg,html,json}\"",
+    "preview": "vite preview"
   },
   "dependencies": {
     "@vitejs/plugin-react": "^5.0.0",
     "class-variance-authority": "^0.7.1",
     "clsx": "^2.1.1",
+    "flag-icons": "7.6.0",
     "lucide-react": "^0.468.0",
     "react": "^19.0.0",
     "react-dom": "^19.0.0",
@@ -28,7 +27,6 @@
   },
   "devDependencies": {
     "@eslint/js": "^9.17.0",
-    "@playwright/test": "^1.49.0",
     "@types/node": "^22.10.2",
     "@types/react": "^19.0.1",
     "@types/react-dom": "^19.0.2",

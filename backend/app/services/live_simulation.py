@@ -4,7 +4,8 @@ import random
 from dataclasses import dataclass, field, replace
 from decimal import Decimal
 from hashlib import sha256
-from typing import Any
+from math import floor
+from typing import Any, Literal
 
 from app.domain.constants import F1_POINTS_BY_POSITION
 from app.domain.enums import (
@@ -35,7 +36,7 @@ from app.services.tires import (
     tire_grip_multiplier,
     tire_wear_for_distance,
 )
-from app.services.track_geometry import TrackGeometryProfile
+from app.services.track_geometry import PitLaneGeometry, TrackGeometryProfile
 from app.services.weather import (
     precipitation_from_rain,
     race_weather_at,
@@ -71,8 +72,10 @@ SLIPSTREAM_BONUS = 0.035
 RACE_VARIANCE = 0.012
 GRID_POSITION_HOLD_METERS = 45.0
 FINISHED_COOLDOWN_SPEED_MPS = 28.0
-DUEL_SIDE_OFFSET_METERS = GRID_LANE_OFFSET_METERS
+DUEL_SIDE_OFFSET_METERS = 1.5
 MAX_VALID_LAP_SPEED_MPS = 150.0
+YELLOW_SPEED_FACTOR = 0.6
+GREEN_DISPLAY_SECONDS = 2.0
 
 
 @dataclass(frozen=True)
@@ -133,6 +136,7 @@ class LiveRaceCarState:
     driver_confidence_multiplier: float = 1.0
     tire_compound: str = "Medium"
     tire_condition: float = 100.0
+    tire_set_start_distance: float = 0.0
     current_speed_mps: float = 0.0
     status: str = "RACING"  # RACING, PIT_REQUESTED, IN_PITS, DNF, FINISHED
     pit_timer: float = 0.0
@@ -167,6 +171,7 @@ class LiveRaceCarState:
     strategy_stint_index: int = 0
     target_strategy_stint_index: int | None = None
     pit_entry_time: float | None = None
+    pit_entry_distance: float | None = None
     pit_exit_time: float | None = None
     pit_available_from: float = 0.0
     pit_phase: str | None = None
@@ -193,6 +198,7 @@ class LiveRaceEngine:
         climate: dict[str, float] | None = None,
         weather_seed: int | None = None,
         track_geometry: TrackGeometryProfile | None = None,
+        pit_lane: PitLaneGeometry | None = None,
         seed: int | None = None,
     ) -> None:
         if not segments:
@@ -215,6 +221,14 @@ class LiveRaceEngine:
             self.rain_intensity = float(start_weather["rainIntensity"])
             self.track_wetness = float(start_weather["trackWetness"])
         self.track_geometry = track_geometry
+        self.pit_lane = pit_lane
+        self.pit_span = (
+            pit_lane.span_progress * self.track_length_meters if pit_lane else PIT_LANE_LENGTH
+        )
+        self.pit_progress_speed = (
+            PIT_LANE_SPEED * self.pit_span / pit_lane.length_meters if pit_lane else PIT_LANE_SPEED
+        )
+        self._yellow_until = 0.0
         self._segment_by_id = {segment.id: segment for segment in self.segments}
         self._segment_offsets = self._build_segment_offsets()
 
@@ -268,7 +282,7 @@ class LiveRaceEngine:
             return
 
         if action == "BOX_THIS_LAP":
-            if self._remaining_laps(car) <= 1:
+            if car.status not in ("RACING", "PIT_REQUESTED") or self._remaining_laps(car) <= 1:
                 return
             car.status = "PIT_REQUESTED"
             car.target_tire_compound = kwargs.get("target_tires", "Medium")
@@ -282,13 +296,21 @@ class LiveRaceEngine:
         self._tick_timing_cues = []
         self._tick_broadcast_events = []
         tick_start_time = self.race_time
+        tick_end_time = tick_start_time + self.tick_game_seconds
 
         triggers: list[dict[str, Any]] = []
         self._advance_weather()
 
         self._update_launch_lane_offsets()
 
-        for car in self._ranked_cars():
+        starting_order = self._ranked_cars()
+        yellow_distances = (
+            {car.id: self._total_distance(car) for car in starting_order
+             if car.status in ("RACING", "PIT_REQUESTED")}
+            if self._track_flag(tick_start_time) == "YELLOW"
+            else {}
+        )
+        for car in starting_order:
             if car.status == "DNF":
                 continue
             if car.status == "FINISHED":
@@ -301,6 +323,7 @@ class LiveRaceEngine:
 
                 # Check for DNF (Mechanical failure)
                 if self._check_for_dnf(car):
+                    self._start_yellow(tick_end_time, crash=False)
                     car.event_type = RaceEventType.DNF
                     triggers.append(
                         {
@@ -312,11 +335,22 @@ class LiveRaceEngine:
                     )
                     continue
 
-                self._advance_racing_car(car, tick_start_time)
+                self._advance_racing_car(
+                    car, tick_start_time, distance_limit=self._yellow_distance_limit(
+                        car, starting_order, yellow_distances
+                    )
+                )
 
                 # Check for Crash/Lockup
-                incident = self._check_for_incidents(car, self._effective_segment(car))
+                incident = (
+                    self._check_for_incidents(car, self._effective_segment(car))
+                    if car.status in ("RACING", "PIT_REQUESTED")
+                    else None
+                )
                 if incident:
+                    message, kind = incident
+                    if kind != "lockup":
+                        self._start_yellow(tick_end_time, crash=kind == "crash")
                     if car.status == "DNF":
                         car.event_type = RaceEventType.DNF
                     elif car.event_type != RaceEventType.DNF:
@@ -326,7 +360,7 @@ class LiveRaceEngine:
                             "carId": car.id,
                             "driverId": car.driver_id,
                             "type": "INCIDENT",
-                            "trigger": incident,
+                            "trigger": message,
                         }
                     )
 
@@ -382,10 +416,14 @@ class LiveRaceEngine:
         self._advance_pit_lane_cars(tick_start_time)
         self._finish_cars_at_race_distance()
 
-        self._resolve_traffic_and_duels()
+        if yellow_distances or self._track_flag(tick_end_time) == "YELLOW":
+            for duel in list(self._active_duels.values()):
+                self._clear_duel(duel)
+        else:
+            self._resolve_traffic_and_duels()
         self._update_launch_lane_offsets()
         self._update_rankings()
-        self.race_time = tick_start_time + self.tick_game_seconds
+        self.race_time = tick_end_time
         self._record_confirmed_leader_change()
         snap = self.snapshot()
         return {
@@ -394,6 +432,42 @@ class LiveRaceEngine:
             "timingCues": list(self._tick_timing_cues),
             "broadcastEvents": list(self._tick_broadcast_events),
         }
+
+    def _start_yellow(self, start_time: float, *, crash: bool) -> None:
+        duration = self.rng.randint(10, 22) if crash else self.rng.randint(2, 6)
+        self._yellow_until = max(self._yellow_until, start_time + duration)
+
+    def _track_flag(self, race_time: float) -> str:
+        if race_time < self._yellow_until:
+            return "YELLOW"
+        if self._yellow_until and race_time < self._yellow_until + GREEN_DISPLAY_SECONDS:
+            return "GREEN"
+        return "CLEAR"
+
+    def _yellow_distance_limit(
+        self,
+        car: LiveRaceCarState,
+        order: list[LiveRaceCarState],
+        distances: dict[str, float],
+    ) -> float | None:
+        if car.id not in distances:
+            return None
+        start = distances[car.id]
+        limit = float("inf")
+        ahead_in_order = True
+        for other in order:
+            if other.id == car.id:
+                ahead_in_order = False
+                continue
+            if other.id not in distances or other.status not in ("RACING", "PIT_REQUESTED"):
+                continue
+            other_start = distances[other.id]
+            gap = (other_start - start) % self.track_length_meters
+            if gap < 1e-7 and not ahead_in_order:
+                continue
+            advanced = max(0.0, self._total_distance(other) - other_start)
+            limit = min(limit, start + gap + advanced - min(gap, MIN_FOLLOW_DISTANCE_METERS))
+        return limit
 
     def _record_confirmed_leader_change(self) -> None:
         leader = next((car for car in self._ranked_cars() if car.status != "DNF"), None)
@@ -503,6 +577,12 @@ class LiveRaceEngine:
                     "tires": {
                         "compound": car.tire_compound,
                         "condition": round(car.tire_condition, 3),
+                        "ageLaps": max(
+                            0,
+                            int(
+                                (car_dist - car.tire_set_start_distance) / self.track_length_meters
+                            ),
+                        ),
                     },
                     "usedTireCompounds": list(car.used_tire_compounds),
                     "dryTireRuleRequired": dry_tire_rule_required(car.used_tire_compounds),
@@ -512,6 +592,12 @@ class LiveRaceEngine:
                     },
                     "status": car.status,
                     "pitPhase": car.pit_phase,
+                    "pitLaneEntryMeters": car.pit_entry_distance if self.pit_lane else None,
+                    "pitLaneExitMeters": (
+                        car.pit_entry_distance + self.pit_span
+                        if self.pit_lane and car.pit_entry_distance is not None
+                        else None
+                    ),
                     "pitServiceDurationSeconds": round(car.pit_service_duration_seconds, 3)
                     if car.pit_service_duration_seconds is not None
                     else None,
@@ -537,6 +623,7 @@ class LiveRaceEngine:
             "tickId": self.tick_id,
             "raceTime": self.race_time,
             "totalLaps": self.total_laps,
+            "trackFlag": self._track_flag(self.race_time),
             "weather": {
                 "precipitation": precipitation_from_rain(self.rain_intensity),
                 "trackTemp": round(self.track_temp, 1),
@@ -930,7 +1017,13 @@ class LiveRaceEngine:
         segment_type = self.track_geometry.segment_type(self._lap_progress_unrounded(car))
         return replace(segment, type=segment_type, base_speed=self._target_base_speed(car, segment))
 
-    def _advance_racing_car(self, car: LiveRaceCarState, tick_start_time: float) -> float:
+    def _advance_racing_car(
+        self,
+        car: LiveRaceCarState,
+        tick_start_time: float,
+        *,
+        distance_limit: float | None = None,
+    ) -> float:
         remaining = self.tick_game_seconds
         elapsed = 0.0
         total_distance = 0.0
@@ -939,38 +1032,49 @@ class LiveRaceEngine:
             segment = self._effective_segment(car)
             self._update_multipliers(car, segment)
             target_speed = self._actual_speed(car, segment)
+            if distance_limit is not None:
+                target_speed *= YELLOW_SPEED_FACTOR
             car.current_speed_mps = self._approach_speed(
                 car.current_speed_mps,
                 target_speed,
                 step,
             )
-            car.max_speed_kph = max(car.max_speed_kph, car.current_speed_mps * 3.6)
-            distance = car.current_speed_mps * step
             distance_before = self._total_distance(car)
+            distance = car.current_speed_mps * step
+            if distance_limit is not None:
+                distance = min(distance, max(0.0, distance_limit - distance_before))
+                car.current_speed_mps = distance / step
+            car.max_speed_kph = max(car.max_speed_kph, car.current_speed_mps * 3.6)
             classification_target = self._classification_target_distance(distance_before)
             next_lap_line = self._next_lap_line_after(distance_before)
+            pit_entry = self._next_pit_entry_after(distance_before)
             crossed_classification_line = (
                 classification_target is not None
                 and distance_before < classification_target <= distance_before + distance
             )
             is_pit_entry_crossing = (
                 car.status == "PIT_REQUESTED"
-                and next_lap_line < self.track_length_meters * self.total_laps
+                and pit_entry < self.track_length_meters * self.total_laps
                 and (
                     classification_target is None
-                    or next_lap_line < classification_target
+                    or pit_entry < classification_target
                 )
-                and distance_before < next_lap_line <= distance_before + distance
+                and distance_before < pit_entry <= distance_before + distance
             )
             if is_pit_entry_crossing:
-                distance_to_entry = max(0.0, next_lap_line - distance_before)
+                distance_to_entry = pit_entry - distance_before
                 entry_seconds = step * distance_to_entry / distance if distance > 0.0 else 0.0
                 total_distance += distance_to_entry
                 self._apply_tire_wear(car, distance_to_entry, segment)
-                self._set_total_distance(car, next_lap_line)
+                self._set_total_distance(car, pit_entry)
                 entry_time = tick_start_time + elapsed + entry_seconds
-                completed_lap = round(next_lap_line / self.track_length_meters)
-                self._record_lap_crossing(car, completed_lap, entry_time)
+                if distance_before < next_lap_line <= pit_entry:
+                    crossing_time = tick_start_time + elapsed + step * (
+                        next_lap_line - distance_before
+                    ) / distance
+                    self._record_lap_crossing(
+                        car, round(next_lap_line / self.track_length_meters), crossing_time
+                    )
                 car.status = "IN_PITS"
                 car.pit_timer = 0.0
                 car.pit_service_duration_seconds = None
@@ -981,6 +1085,7 @@ class LiveRaceEngine:
                 car.pit_service_duration_seconds = self._assign_pit_service_duration()
                 car.pit_phase = "ENTRY"
                 car.pit_entry_time = entry_time
+                car.pit_entry_distance = pit_entry
                 car.pit_exit_time = None
                 car.pit_available_from = entry_time
                 car.current_speed_mps = PIT_LANE_SPEED
@@ -1347,14 +1452,10 @@ class LiveRaceEngine:
             car.duel_role = role
             car.attack_target_id = target
             car.is_attacking = role == "ATTACKER" and duel.phase not in ("RETURN", "NONE")
-            if duel.phase in ("MOVE_ASIDE", "SIDE_BY_SIDE", "PASS", "ABORT"):
-                car.lane_offset_meters = (
-                    DUEL_SIDE_OFFSET_METERS if role == "ATTACKER" else -DUEL_SIDE_OFFSET_METERS
-                )
-            elif duel.phase == "RETURN":
-                car.lane_offset_meters = 0.0
-            else:
-                car.lane_offset_meters = 0.0
+            moved_aside = duel.phase in ("MOVE_ASIDE", "SIDE_BY_SIDE", "PASS", "ABORT")
+            car.lane_offset_meters = (
+                DUEL_SIDE_OFFSET_METERS if car.is_attacking and moved_aside else 0.0
+            )
 
     def _clear_duel(self, duel: LiveRaceDuel) -> None:
         for car_id in (duel.attacker_id, duel.defender_id):
@@ -1478,7 +1579,7 @@ class LiveRaceEngine:
         self,
         car: LiveRaceCarState,
         segment: TrackSegmentSnapshot,
-    ) -> str | None:
+    ) -> tuple[str, Literal["lockup", "damage", "crash"]] | None:
         base_crash_chance = 0.0001
         if segment.type in (TrackSegmentType.LOW_SPEED_CORNER, TrackSegmentType.HIGH_SPEED_CORNER):
             base_crash_chance *= 3.0
@@ -1507,21 +1608,21 @@ class LiveRaceEngine:
                 car.tire_condition = max(0.0, car.tire_condition - 5.0)
                 self._set_total_distance(car, self._total_distance(car) - 20.0)
                 car.confidence = max(0.0, car.confidence - 5.0)
-                return "Блокировка колёс в повороте"
+                return "Блокировка колёс в повороте", "lockup"
             elif severity < 0.9:
                 # Minor damage
                 car.tire_condition = max(0.0, car.tire_condition - 10.0)
                 self._set_total_distance(car, self._total_distance(car) - 50.0)
                 car.confidence = max(0.0, car.confidence - 10.0)
                 self._apply_minor_damage(car)
-                return "Лёгкий контакт"
+                return "Лёгкий контакт", "damage"
             else:
                 # Major crash: DNF
                 car.status = "DNF"
                 car.dnf_reason = "Авария"
                 car.resulting_condition = self._dnf_damage_condition(car, technical=False)
                 car.confidence = max(0.0, car.confidence - 20.0)
-                return "Серьёзная авария"
+                return "Серьёзная авария", "crash"
         return None
 
     def _condition_multiplier(self, car: LiveRaceCarState) -> float:
@@ -1540,6 +1641,13 @@ class LiveRaceEngine:
                 self._advance_pit_lane_car(car, tick_start_time)
 
     def _initialize_pit_phase(self, car: LiveRaceCarState) -> None:
+        if car.pit_entry_distance is None:
+            if self.pit_lane:
+                offset = self.pit_lane.entry_progress * self.track_length_meters
+                lap = floor((self._total_distance(car) - offset) / self.track_length_meters)
+                car.pit_entry_distance = lap * self.track_length_meters + offset
+            else:
+                car.pit_entry_distance = car.lap * self.track_length_meters
         if car.pit_service_duration_seconds is None:
             car.pit_service_duration_seconds = self._assign_pit_service_duration()
         if car.pit_phase is not None:
@@ -1554,11 +1662,20 @@ class LiveRaceEngine:
             car.pit_available_from = self.race_time
             car.pit_exit_time = None
 
+    def _next_pit_entry_after(self, distance: float) -> float:
+        if self.pit_lane is None:
+            return self._next_lap_line_after(distance)
+        offset = self.pit_lane.entry_progress * self.track_length_meters
+        lap = floor((distance - offset + 1e-7) / self.track_length_meters) + 1
+        return max(0, lap) * self.track_length_meters + offset
+
     def _pit_service_distance(self, car: LiveRaceCarState) -> float:
-        return car.lap * self.track_length_meters + PIT_SERVICE_POINT
+        assert car.pit_entry_distance is not None
+        return car.pit_entry_distance + self.pit_span * PIT_SERVICE_POINT / PIT_LANE_LENGTH
 
     def _pit_exit_distance(self, car: LiveRaceCarState) -> float:
-        return car.lap * self.track_length_meters + PIT_LANE_LENGTH
+        assert car.pit_entry_distance is not None
+        return car.pit_entry_distance + self.pit_span
 
     def _advance_pit_lane_car(self, car: LiveRaceCarState, tick_start_time: float) -> None:
         self._initialize_pit_phase(car)
@@ -1569,10 +1686,11 @@ class LiveRaceEngine:
                 seconds = min(
                     remaining,
                     max(0.0, self._pit_service_distance(car) - self._total_distance(car))
-                    / PIT_LANE_SPEED,
+                    / self.pit_progress_speed,
                 )
-                self._set_total_distance(car, self._total_distance(car) + PIT_LANE_SPEED * seconds)
-                car.current_speed_mps = PIT_LANE_SPEED
+                self._advance_pit_position(car, current_time, seconds)
+                if car.status != "IN_PITS":
+                    return
                 current_time += seconds
                 remaining -= seconds
                 if self._total_distance(car) >= self._pit_service_distance(car) - 1e-9:
@@ -1596,10 +1714,11 @@ class LiveRaceEngine:
                 seconds = min(
                     remaining,
                     max(0.0, self._pit_exit_distance(car) - self._total_distance(car))
-                    / PIT_LANE_SPEED,
+                    / self.pit_progress_speed,
                 )
-                self._set_total_distance(car, self._total_distance(car) + PIT_LANE_SPEED * seconds)
-                car.current_speed_mps = PIT_LANE_SPEED
+                self._advance_pit_position(car, current_time, seconds)
+                if car.status != "IN_PITS":
+                    return
                 current_time += seconds
                 remaining -= seconds
                 if self._total_distance(car) >= self._pit_exit_distance(car) - 1e-9:
@@ -1609,6 +1728,26 @@ class LiveRaceEngine:
 
         if car.status == "IN_PITS":
             car.pit_waiting_seconds = 0.0
+
+    def _advance_pit_position(
+        self, car: LiveRaceCarState, start_time: float, seconds: float
+    ) -> None:
+        before = self._total_distance(car)
+        after = before + self.pit_progress_speed * seconds
+        next_line = self._next_lap_line_after(before)
+        target = self._classification_target_distance(before)
+        car.current_speed_mps = PIT_LANE_SPEED
+        if before < next_line <= after:
+            crossing_time = start_time + (next_line - before) / self.pit_progress_speed
+            lap = round(next_line / self.track_length_meters)
+            self._record_lap_crossing(car, lap, crossing_time)
+            if target is not None and next_line >= target:
+                self._set_total_distance(car, next_line, allow_beyond_finish=True)
+                car.pit_phase = None
+                car.pit_exit_time = crossing_time
+                self._mark_finished(car, finish_time=crossing_time, classified_laps=lap)
+                return
+        self._set_total_distance(car, after)
 
     def _start_pit_service(self, car: LiveRaceCarState, event_time: float) -> None:
         if car.pit_service_duration_seconds is None:
@@ -1630,6 +1769,7 @@ class LiveRaceEngine:
                 car.strategy_stint_index = car.target_strategy_stint_index
             car.target_strategy_stint_index = None
             car.tire_condition = 100.0
+            car.tire_set_start_distance = self._total_distance(car)
             car.target_tire_compound = None
             car.cliff_triggered = False
 

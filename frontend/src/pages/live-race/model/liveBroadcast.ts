@@ -1,5 +1,4 @@
 import type { BroadcastEvent } from "./useLiveRace";
-import { resolveLiveDriverName } from "./liveDriverName";
 
 export const BROADCAST_DURATION_MS = 4000;
 
@@ -20,28 +19,16 @@ export function createBroadcastQueue(): BroadcastQueueState {
 export function enqueueBroadcastEvents(
   state: BroadcastQueueState,
   incoming: BroadcastEvent[],
-  nowMs: number,
-  seenIds: Set<string>
+  nowMs: number
 ): BroadcastQueueState {
-  const known = new Set([
-    ...seenIds,
-    ...state.pending.map((event) => event.id),
-    ...(state.active ? [state.active.event.id] : [])
-  ]);
-  const accepted = incoming.filter((event) => {
-    if (known.has(event.id)) return false;
-    known.add(event.id);
-    seenIds.add(event.id);
-    return true;
-  });
-  if (!state.active && accepted.length) {
+  if (!state.active && incoming.length) {
     return {
       ...state,
-      active: { event: accepted[0], startedAtMs: nowMs },
-      pending: [...state.pending, ...accepted.slice(1)]
+      active: { event: incoming[0], startedAtMs: nowMs },
+      pending: [...state.pending, ...incoming.slice(1)]
     };
   }
-  return { ...state, pending: [...state.pending, ...accepted] };
+  return { ...state, pending: [...state.pending, ...incoming] };
 }
 
 export function advanceBroadcastQueue(
@@ -63,9 +50,4 @@ export function formatBroadcastLapTime(milliseconds: number) {
   const seconds = Math.floor((safe % 60000) / 1000);
   const millis = safe % 1000;
   return `${minutes}:${String(seconds).padStart(2, "0")}.${String(millis).padStart(3, "0")}`;
-}
-
-export function resolveBroadcastPilotName(event: BroadcastEvent) {
-  const fallbackName = event.pilotName.trim() || event.pilotCode;
-  return resolveLiveDriverName(event.driverId, fallbackName).toUpperCase();
 }

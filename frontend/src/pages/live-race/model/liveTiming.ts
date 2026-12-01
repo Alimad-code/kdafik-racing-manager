@@ -1,4 +1,4 @@
-import type { LeaderboardEntry, TimingCue } from "./useLiveRace";
+import type { TimingCue } from "./useLiveRace";
 
 export type ReceivedTimingCue = TimingCue & { receivedAt: number };
 export interface TimingCueStore {
@@ -31,20 +31,4 @@ export function mergeTimingCueStore(
     active: [...active, ...accepted.map((cue) => ({ ...cue, receivedAt: now }))],
     recentIds: [...store.recentIds, ...accepted.map((cue) => cue.id)].slice(-RECENT_ID_LIMIT)
   };
-}
-export function timingLabel(
-  entry: LeaderboardEntry,
-  _cues: ReceivedTimingCue[],
-  _now: number,
-  _currentLap: number
-) {
-  void _cues;
-  void _now;
-  void _currentLap;
-
-  if (entry.status === "IN_PITS") return "в питах";
-  if (["DNF", "RETIRED", "OUT"].includes(entry.status)) return "выбыл";
-  if (entry.status === "FINISHED") return "Финиш";
-  if (entry.position === 1) return "Лидер";
-  return formatLiveGap(entry.gapToAheadMs);
 }

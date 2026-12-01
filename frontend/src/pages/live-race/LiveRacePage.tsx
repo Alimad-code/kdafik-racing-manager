@@ -1,52 +1,33 @@
-import { useEffect, useRef, useMemo, useState } from "react";
+import { useEffect, useRef, useMemo, useState, type CSSProperties } from "react";
 import { useParams, useNavigate, useSearchParams } from "react-router-dom";
 import { ROUTES } from "@/shared/constants/routes";
-import { PageSurface, PageHeader } from "@/shared/ui";
+import { PageHeader } from "@/shared/ui";
+import { useBroadcastRouteReady } from "@/shared/ui/broadcastRouteReadiness";
 import { seasonRepository } from "@/features/season/api/seasonDataSource";
 import { getTeam, getTrack, getCurrentStage } from "@/features/season/lib/seasonViewData";
 import { getGrandPrixTitle } from "@/pages/_shared/race-weekend";
 import { useSeasonStore } from "@/features/season/model/useSeasonStore";
-import { cn } from "@/shared/lib/utils";
 import { LiveRaceMap } from "./ui/LiveRaceMap";
-import { LiveLeaderboard } from "./ui/LiveLeaderboard";
-import { LiveRaceControlBar } from "./ui/LiveRaceControlBar";
+import { LiveTimingTower } from "./ui/LiveTimingTower";
+import { LivePitwall } from "./ui/LivePitwall";
+import { BroadcastChannel } from "./ui/BroadcastChannel";
+import { LivePitCounter } from "./ui/LivePitCounter";
+import { StartNotification } from "./ui/StartNotification";
 import { useLiveRace } from "./model/useLiveRace";
-import { LiveRadio } from "./ui/LiveRadio";
-import { LiveBroadcastOverlay } from "./ui/LiveBroadcastOverlay";
 import { resolveLiveDriverName } from "./model/liveDriverName";
 import type { CarPosition, LeaderboardEntry } from "./model/useLiveRace";
+import "./liveRace.css";
 
-// Fallback simple oval path if none provided
-const FALLBACK_SVG_PATH = "M 200,500 A 300,150 0 1,1 800,500 A 300,150 0 1,1 200,500";
 const GRID_FRONT_OFFSET_METERS = 6;
 const GRID_ROW_SPACING_METERS = 12;
 const GRID_SLOT_STAGGER_METERS = 6;
 const GRID_LANE_OFFSET_METERS = 4.5;
 
-function RaceStartLights({ step }: { step: number }) {
-  const isGreen = step >= 5;
-  const redCount = Math.min(5, step + 1);
-
-  return (
-    <div className="absolute inset-0 z-20 flex items-center justify-center bg-background/45 backdrop-blur-[1px]">
-      <div className="flex items-center gap-3 border border-line bg-secondary px-5 py-4 shadow-2xl">
-        {Array.from({ length: 5 }).map((_, index) => (
-          <span
-            key={index}
-            className={cn(
-              "size-8 rounded-full border border-line shadow-[0_0_18px_rgba(0,0,0,0.4)] transition-colors",
-              isGreen
-                ? "bg-success shadow-[0_0_26px_rgba(34,197,94,0.8)]"
-                : index < redCount
-                  ? "bg-primary shadow-[0_0_24px_rgba(109,40,217,0.75)]"
-                  : "bg-muted"
-            )}
-          />
-        ))}
-      </div>
-    </div>
-  );
-}
+const LIGHT_COUNT = 5;
+const FIRST_LIGHT_MS = 1200;
+const LIGHT_STEP_MS = 600;
+const RACE_START_MS = 5300;
+const LIGHTS_OUT_HOLD_MS = 1250;
 
 export function LiveRacePage() {
   const { id } = useParams<{ id: string }>();
@@ -56,11 +37,18 @@ export function LiveRacePage() {
   const stage =
     seasonRepository.getStages().find((item) => item.id === stageId) ?? getCurrentStage();
   const track = getTrack(stage.trackId);
-  const trackPath = track.svgPath || FALLBACK_SVG_PATH;
   const selectedDriverIds = useSeasonStore((state) => state.selectedDriverIds);
+  const selectedTeamId = useSeasonStore((state) => state.selectedTeamId);
+  const selectedTeam = getTeam(selectedTeamId ?? "");
   const qualifyingResults = seasonRepository.getQualifyingResultsByStage(stage.id);
-  const [startPhase, setStartPhase] = useState<"lights" | "live">("lights");
-  const [lightsStep, setLightsStep] = useState(0);
+  const routeReady = useBroadcastRouteReady();
+  const [startStep, setStartStep] = useState<number | null>(null);
+  const [hoveredDriverId, setHoveredDriverId] = useState<string | null>(null);
+  const [towerWidth, setTowerWidth] = useState(270);
+  const countdownReady = startStep !== null;
+  const raceStarted = startStep !== null && startStep > LIGHT_COUNT;
+  const lightsOut = startStep === LIGHT_COUNT + 1;
+  const showStartLights = countdownReady && (!raceStarted || lightsOut);
 
   const startingTiresJson = JSON.stringify(
     Object.fromEntries(
@@ -75,15 +63,15 @@ export function LiveRacePage() {
   }, [startingTiresJson]);
 
   const {
+    isConnected,
     raceStatus,
     leaderboard,
     carPositions,
     radioMessage,
-    timingCues,
     broadcastEvent,
     sendCommand,
     showRadioMessage
-  } = useLiveRace(stageId, startingTires, startPhase === "live");
+  } = useLiveRace(stageId, startingTires, raceStarted);
   const refreshSeason = useSeasonStore((state) => state.refreshSeason);
   const restoreRaceResults = useSeasonStore((state) => state.restoreRaceResults);
 
@@ -124,7 +112,25 @@ export function LiveRacePage() {
     sendCommand("SET_SPEED", "", { multiplier: speed });
   };
 
-  function emitTeamRadioMessage(entry: LeaderboardEntry) {
+  const displayedEntries: LeaderboardEntry[] = leaderboard.length
+    ? leaderboard
+    : gridPreviewCars.map((car) => ({
+        id: car.driver_id,
+        driverId: car.driver_id,
+        position: car.position ?? 1,
+        pilotName: resolveLiveDriverName(car.driver_id),
+        teamId: car.team_id,
+        teamColor: car.team_color,
+        gap: "",
+        lap: 1,
+        status: "GRID",
+        tireCompound: startingTires[car.driver_id],
+        tireCondition: 100,
+        tireAge: 0
+      }));
+
+  function orderPitStop(entry: LeaderboardEntry, compound: string) {
+    sendCommand("BOX_THIS_LAP", entry.id, { target_tires: compound });
     showRadioMessage({
       id: `team-radio-${entry.id}-${Date.now()}`,
       driverId: entry.driverId,
@@ -132,7 +138,7 @@ export function LiveRacePage() {
       teamId: entry.teamId,
       teamColor: entry.teamColor,
       source: "team",
-      text: "box, box",
+      text: "В боксы, в боксы",
       timestamp: Date.now()
     });
   }
@@ -141,18 +147,22 @@ export function LiveRacePage() {
   const restoredRaceRef = useRef(false);
 
   useEffect(() => {
-    if (startPhase !== "lights") return;
+    if (!routeReady || countdownReady) return;
+    const frame = window.requestAnimationFrame(() => setStartStep(0));
+    return () => window.cancelAnimationFrame(frame);
+  }, [routeReady, countdownReady]);
 
-    const timer = window.setTimeout(() => {
-      if (lightsStep >= 5) {
-        setStartPhase("live");
-        return;
-      }
-      setLightsStep((value) => value + 1);
-    }, 350);
-
-    return () => window.clearTimeout(timer);
-  }, [lightsStep, startPhase]);
+  useEffect(() => {
+    if (!countdownReady) return;
+    const timers = Array.from({ length: LIGHT_COUNT }, (_, index) =>
+      window.setTimeout(() => setStartStep(index + 1), FIRST_LIGHT_MS + index * LIGHT_STEP_MS)
+    );
+    timers.push(
+      window.setTimeout(() => setStartStep(LIGHT_COUNT + 1), RACE_START_MS),
+      window.setTimeout(() => setStartStep(LIGHT_COUNT + 2), RACE_START_MS + LIGHTS_OUT_HOLD_MS)
+    );
+    return () => timers.forEach((timer) => window.clearTimeout(timer));
+  }, [countdownReady]);
 
   // Auto-redirect or show view results when finished
   useEffect(() => {
@@ -180,53 +190,70 @@ export function LiveRacePage() {
   }, [raceStatus.isFinished, navigate, refreshSeason, restoreRaceResults, stageId]);
 
   return (
-    <PageSurface className="relative flex h-[calc(100dvh-9.25rem)] min-h-[560px] flex-col overflow-hidden">
+    <div className="live-race-page flex flex-col gap-3">
       <PageHeader title={getGrandPrixTitle(track)} />
 
       <section
         data-testid="live-race-panel"
-        className="race-panel relative grid min-h-0 flex-1 overflow-hidden bg-surface lg:grid-cols-[270px_minmax(0,1fr)]"
+        className="race-panel live-race-layout bg-surface"
+        style={{ "--tower-width": `${towerWidth}px` } as CSSProperties}
       >
-        <aside className="flex min-h-0 flex-col border-r border-line bg-surface py-1">
-          <LiveLeaderboard
-            status={raceStatus}
-            entries={leaderboard}
-            timingCues={timingCues}
-            playerDriverIds={selectedDriverIds}
-          />
-        </aside>
-
-        <div className="flex min-h-0 min-w-0 flex-col bg-surface">
-          <LiveRaceControlBar
-            status={raceStatus}
-            entries={leaderboard}
-            playerDriverIds={selectedDriverIds}
-            speedMultiplier={currentSpeed}
-            isFinished={raceStatus.isFinished}
-            resultsHref={ROUTES.raceResults}
-            onCommand={sendCommand}
-            onSpeedChange={setSpeed}
-            onTeamRadioMessage={emitTeamRadioMessage}
-          />
-
-          <div
-            data-testid="live-race-map-stage"
-            className="relative flex min-h-0 flex-1 items-center justify-center overflow-hidden bg-surface"
-          >
-            <LiveBroadcastOverlay event={broadcastEvent} />
+        <LiveTimingTower
+          entries={displayedEntries}
+          lap={raceStatus.currentLap}
+          totalLaps={leaderboard.length ? raceStatus.totalLaps : track.laps}
+          progress={raceStatus.progress}
+          playerDriverIds={selectedDriverIds}
+          onHover={setHoveredDriverId}
+          onWidth={setTowerWidth}
+        />
+        <div className="race-center">
+          <div data-testid="live-race-map-stage" className="race-map-stage">
             <LiveRaceMap
-              svgPath={trackPath}
-              cars={startPhase === "live" ? carPositions : gridPreviewCars}
+              svgPath={track.svgPath}
+              geometryLayers={track.geometryLayers}
+              country={track.country}
+              trackFlag={raceStatus.trackFlag}
+              cars={carPositions.length ? carPositions : gridPreviewCars}
               playerDriverIds={selectedDriverIds}
+              hoveredDriverId={hoveredDriverId}
+              startingGrid={!carPositions.length}
               speedMultiplier={currentSpeed}
               trackWetness={raceStatus.trackWetness}
             />
 
-            {startPhase === "lights" && <RaceStartLights step={lightsStep} />}
-            <LiveRadio message={radioMessage} />
+            {raceStarted && !showStartLights && !isConnected && !raceStatus.isFinished && (
+              <div className="race-disconnected font-mono text-xs" role="status">
+                Нет связи с трансляцией
+              </div>
+            )}
+          </div>
+          <div className="lower-deck">
+            <BroadcastChannel event={broadcastEvent} radio={radioMessage} />
+            <LivePitCounter
+              entries={leaderboard}
+              playerDriverIds={selectedDriverIds}
+              timeRate={raceStatus.gameTimeRate}
+              connected={isConnected}
+            />
+            <StartNotification
+              lights={showStartLights ? (lightsOut ? 0 : startStep) : null}
+              lightsOut={lightsOut}
+            />
           </div>
         </div>
+        <LivePitwall
+          status={raceStatus}
+          entries={displayedEntries}
+          team={selectedTeam}
+          playerDriverIds={selectedDriverIds}
+          ready={isConnected && leaderboard.length > 0 && !raceStatus.isFinished}
+          speed={currentSpeed}
+          resultsHref={raceStatus.isFinished ? ROUTES.raceResults : undefined}
+          onPitStop={orderPitStop}
+          onSpeed={setSpeed}
+        />
       </section>
-    </PageSurface>
+    </div>
   );
 }

@@ -17,6 +17,7 @@ from app.services.tires import (
     tire_grip_multiplier,
     tire_wear_for_distance,
 )
+from app.services.track_geometry import build_pit_lane_geometry
 from app.services.weather import (
     build_race_keyframes,
     climate_from_track,
@@ -110,7 +111,12 @@ def build_tire_strategies(
 
 def pit_loss_seconds(track: Track) -> float:
     average_overtake = _average_overtake_chance(track)
-    raw_loss = PIT_LANE_LENGTH_METERS / PIT_LANE_SPEED_MPS + EXPECTED_PIT_SERVICE_SECONDS
+    pit_length = PIT_LANE_LENGTH_METERS
+    if track.pit_lane_path:
+        pit_length = build_pit_lane_geometry(
+            track.racing_path, track.pit_lane_path, float(track.track_length_meters)
+        ).length_meters
+    raw_loss = pit_length / PIT_LANE_SPEED_MPS + EXPECTED_PIT_SERVICE_SECONDS
     return raw_loss * (1.08 - 0.16 * average_overtake)
 
 
